@@ -78,3 +78,46 @@ def find(title, artist, dur=0):
         if d.get('plainLyrics'):
             return {'lines': [{'t': None, 'text': s} for s in d['plainLyrics'].split('\n')], 'synced': False, 'source': 'LRCLIB'}
     return None
+
+
+def search_all(title, artist='', dur=0, query=''):
+    """Return candidate matches from LRCLIB so the user can pick an alternate match."""
+    t, a = clean(title, artist)
+    q = (query or '').strip() or f'{t} {a}'.strip()
+    if not q: return []
+    r = _get('search', q=q)
+    if not isinstance(r, list): return []
+    tl, al = t.lower(), a.lower()
+    dur = float(dur or 0)
+    def score(x):
+        s = 0
+        tn = (x.get('trackName') or '').lower()
+        an = (x.get('artistName') or '').lower()
+        if tn == tl: s += 4
+        elif tl and tl in tn: s += 2
+        if al and al in an: s += 3
+        if x.get('syncedLyrics'): s += 2
+        if dur and x.get('duration'): s -= min(abs(x['duration'] - dur) / 5, 4)
+        return s
+    out, seen = [], set()
+    for x in sorted(r, key=score, reverse=True):
+        if not (x.get('syncedLyrics') or x.get('plainLyrics')): continue
+        xid = x.get('id')
+        if xid in seen: continue
+        seen.add(xid)
+        if x.get('syncedLyrics'):
+            lines = parse(x['syncedLyrics'])
+            if not lines: continue
+            synced = True
+            prev = next((l['text'] for l in lines if l['text']), '')
+        else:
+            lines = [{'t': None, 'text': s} for s in x['plainLyrics'].split('\n')]
+            synced = False
+            prev = next((l['text'].strip() for l in lines if l['text'].strip()), '')
+        out.append({
+            'id': xid, 'title': x.get('trackName') or '', 'artist': x.get('artistName') or '',
+            'album': x.get('albumName') or '', 'dur': int(x.get('duration') or 0),
+            'synced': synced, 'source': 'LRCLIB', 'preview': prev[:90], 'lines': lines,
+        })
+        if len(out) >= 15: break
+    return out

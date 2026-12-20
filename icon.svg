@@ -1,18 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2bea6f"/>
-      <stop offset="1" stop-color="#17b851"/>
-    </linearGradient>
-  </defs>
-  <circle cx="128" cy="128" r="120" fill="url(#g)"/>
-  <!-- sound wave: bars rising and falling like a waveform -->
-  <g fill="#0b0b0b" transform="translate(5 0)">
-    <rect x="50"  y="112" width="16" height="32"  rx="8"/>
-    <rect x="76"  y="88"  width="16" height="80"  rx="8"/>
-    <rect x="102" y="64"  width="16" height="128" rx="8"/>
-    <rect x="128" y="96"  width="16" height="64"  rx="8"/>
-    <rect x="154" y="76"  width="16" height="104" rx="8"/>
-    <rect x="180" y="104" width="16" height="48"  rx="8"/>
-  </g>
+ <defs>
+  <linearGradient id="metal" x2="0" y2="1">
+   <stop stop-color="#fff"/><stop offset=".32" stop-color="#aabacc"/><stop offset=".5" stop-color="#47596e"/><stop offset=".8" stop-color="#8395a9"/><stop offset="1" stop-color="#f4fcff"/>
+  </linearGradient>
+  <radialGradient id="glass" cx=".5" cy=".96" r=".94">
+   <stop stop-color="#aaffff"/><stop offset=".25" stop-color="#32cffd"/><stop offset=".55" stop-color="#0073cb"/><stop offset=".86" stop-color="#053b80"/><stop offset="1" stop-color="#021e47"/>
+  </radialGradient>
+  <linearGradient id="shine" x2="0" y2="1">
+   <stop stop-color="white" stop-opacity=".95"/><stop offset=".55" stop-color="#d5f3ff" stop-opacity=".42"/><stop offset="1" stop-color="#e6faff" stop-opacity=".12"/>
+  </linearGradient>
+  <path id="wave" d="M58 117v22m28-49v76m28-102v128m28-96v64m28-83v102m28-67v32" fill="none" stroke-linecap="round"/>
+ </defs>
+ <circle cx="128" cy="128" r="122" fill="url(#metal)" stroke="#152938" stroke-width="4"/>
+ <circle cx="128" cy="128" r="110" fill="url(#glass)" stroke="#344c67" stroke-width="4"/>
+ <use href="#wave" stroke="#002f6b" stroke-width="21" opacity=".62" y="3"/>
+ <use href="#wave" stroke="white" stroke-width="17"/>
+ <path d="M30 107a100 100 0 0 1 196 0Q133 151 30 107" fill="url(#shine)"/>
+ <circle cx="128" cy="128" r="107" stroke="#cdffff" opacity=".5" stroke-width="2" fill="none"/>
 </svg>

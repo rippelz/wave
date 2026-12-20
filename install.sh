@@ -34,5 +34,5 @@ Categories=AudioVideo;Audio;Player;
 StartupWMClass=wave
 DESK
 update-desktop-database ~/.local/share/applications 2>/dev/null || true
-gtk-update-icon-cache -q ~/.local/share/icons/hicolor 2>/dev/null || true
+gtk-update-icon-cache -q -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 echo "wave installed: run 'wave' or launch it from your app menu."
