@@ -1028,6 +1028,7 @@ function applyTheme() {
   document.body.classList.toggle('details', mg && !!S.details);
   document.body.classList.toggle('compact', !!S.compact);
   document.body.classList.toggle('libcollapsed', !mini && !!S.libcollapsed);
+  document.body.classList.toggle('win-chrome', DESKTOP && S.custom_topbar !== false);
 }
 const saveSettings = (() => { let t, pend = {}; const flush = () => { clearTimeout(t); if (!Object.keys(pend).length) return; const p = pend; pend = {}; api('settings', p); }; return (patch, now) => { Object.assign(S, patch); Object.assign(pend, patch); applyTheme(); if (now) flush(); else { clearTimeout(t); t = setTimeout(flush, 300); } }; })();
 
@@ -3731,6 +3732,7 @@ function settingsPage() {
       <div class="line"><div class="l"><b>Font</b></div><select data-sel="font">${FONTS.map(f => `<option ${f === S.font ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
       ${rng('scale', 'Zoom', 70, 150, '%')}${rng('radius', 'Corner radius', 0, 20, 'px')}
       ${tog('compact', 'Compact track lists', 'Smaller rows, no artwork')}
+      ${DESKTOP ? tog('custom_topbar', 'Custom topbar', 'Integrate window controls into the themed top bar instead of the system titlebar') : ''}
     </section>
     <section><h3>Playback</h3>
       ${tog('autoplay', 'Autoplay', 'Keep playing similar songs when your music ends')}
@@ -3788,7 +3790,19 @@ function bindSettings() {
   }).catch(() => {});
   $$('[data-preset]').forEach(b => b.onclick = () => { const p = PRESETS[+b.dataset.preset]; saveSettings({accent: p.accent, bg: p.bg, surface: p.surface, text: p.text}); rerender(); });
   $$('[data-col]').forEach(i => i.oninput = () => { saveSettings({[i.dataset.col]: i.value}); i.previousElementSibling.textContent = i.value; });
-  $$('[data-tog]').forEach(b => b.onclick = () => { const k = b.dataset.tog; if (k === 'moonglass') return toggleMoonglass(!S.moonglass); saveSettings({[k]: !S[k]}); b.classList.toggle('on', !!S[k]); });
+  $$('[data-tog]').forEach(b => b.onclick = () => {
+    const k = b.dataset.tog;
+    if (k === 'moonglass') return toggleMoonglass(!S.moonglass);
+    if (k === 'custom_topbar') {
+      const next = S.custom_topbar === false;
+      saveSettings({custom_topbar: next}, true);
+      b.classList.toggle('on', next);
+      windowMode(next ? 'chrome_on' : 'chrome_off');
+      return;
+    }
+    saveSettings({[k]: !S[k]});
+    b.classList.toggle('on', !!S[k]);
+  });
   $$('[data-sel]').forEach(s => s.onchange = () => saveSettings({[s.dataset.sel]: s.value}));
   $$('[data-txt]').forEach(i => i.onchange = () => { saveSettings({[i.dataset.txt]: i.value.trim()}); toast('Saved'); });
   $$('[data-rng]').forEach(el => {
@@ -3807,17 +3821,16 @@ api('init').then(d => {
   DESKTOP = !!(d.desktop || window.webkit?.messageHandlers?.waveWindow);
   PLATFORM = d.platform || '';
   if (d.confDir) CONF_DIR = d.confDir;
-  if (DESKTOP && PLATFORM === 'win32') {
-    document.body.classList.add('win-chrome');
+  if (DESKTOP) {
     $$('[data-win]').forEach(b => b.onclick = e => { e.stopPropagation(); windowMode(b.dataset.win); });
     const isInteractive = el => !!el?.closest('button,input,textarea,select,a,label,.slider,[data-act],[data-go]');
     $('#top').addEventListener('mousedown', e => {
-      if (e.button !== 0 || isInteractive(e.target)) return;
+      if (S.custom_topbar === false || e.button !== 0 || isInteractive(e.target)) return;
       if (e.detail === 2) { windowMode('maximize'); return; }
       windowMode('drag');
     });
-    $('#bar').addEventListener('mousedown', e => { if (mini && e.button === 0 && !isInteractive(e.target)) windowMode('drag'); });
-    $('#minitabs').addEventListener('mousedown', e => { if (mini && e.button === 0 && !isInteractive(e.target)) windowMode('drag'); });
+    $('#bar').addEventListener('mousedown', e => { if (S.custom_topbar !== false && mini && e.button === 0 && !isInteractive(e.target)) windowMode('drag'); });
+    $('#minitabs').addEventListener('mousedown', e => { if (S.custom_topbar !== false && mini && e.button === 0 && !isInteractive(e.target)) windowMode('drag'); });
   }
   if (!DESKTOP) {
     document.body.classList.add('browser');

@@ -180,7 +180,7 @@ DEFAULTS = {
     'discord': True, 'discord_id': '1520100510877749358', 'libcollapsed': False, 'sort': 'recents', 'libhide': [],
     'download_dir': '~/Music/wave',
     'whisper_model': 'medium.en', 'whisper_lang': '', 'whisper_compute': 'int8',
-    'auto_update': True,
+    'auto_update': True, 'custom_topbar': True,
 }
 
 def load(path, default):
@@ -3161,7 +3161,7 @@ def _hypr_dispatch(lua_cmd, legacy_cmd=None):
     return False
 
 # The desktop bridge accepts only named layouts from Wave's own WebView.
-def bind_window_modes(win, view, url, GLib, Gdk):
+def bind_window_modes(win, view, url, GLib, Gdk, *, on_minimize=None, on_close=None):
     normal = None
     maximized = False
     was_floating = True
@@ -3170,6 +3170,14 @@ def bind_window_modes(win, view, url, GLib, Gdk):
     seq = 0
     hypr_lock = threading.Lock()
     manager = view.get_user_content_manager()
+    last_press = [0, 0, Gdk.CURRENT_TIME]
+    def _on_press(_w, ev):
+        if getattr(ev, 'button', 0) == 1:
+            last_press[0] = int(ev.x_root)
+            last_press[1] = int(ev.y_root)
+            last_press[2] = int(ev.time)
+        return False
+    view.connect('button-press-event', _on_press)
 
     def set_limits(min_w, min_h, max_h=None):
         win.set_size_request(min_w, min_h)
@@ -3256,6 +3264,31 @@ def bind_window_modes(win, view, url, GLib, Gdk):
         if not (view.get_uri() or '').startswith(url):
             return
         requested = message.get_js_value().to_string()
+        if requested == 'drag':
+            win.begin_move_drag(1, last_press[0], last_press[1], last_press[2])
+            return
+        if requested == 'minimize':
+            if on_minimize:
+                on_minimize()
+            else:
+                win.iconify()
+            return
+        if requested == 'maximize':
+            if mode == 'full':
+                if win.is_maximized():
+                    win.unmaximize()
+                else:
+                    win.maximize()
+            return
+        if requested == 'close':
+            if on_close:
+                on_close()
+            else:
+                win.hide()
+            return
+        if requested in ('chrome_on', 'chrome_off'):
+            win.set_decorated(requested == 'chrome_off')
+            return
         if requested in ('pin', 'unpin'):
             want = requested == 'pin' and mode != 'full'
             win.set_keep_above(want)
@@ -3384,6 +3417,7 @@ def main():
     GLib.set_prgname('wave'); GLib.set_application_name('wave')
     win = Gtk.Window(title='Wave')
     win.set_default_size(1280, 800)
+    win.set_decorated(not settings.get('custom_topbar', True))
     try: Gtk.Window.set_default_icon_from_file(os.path.join(HERE, 'icon.png'))
     except Exception: pass
     accelerated = bool(settings.get('gpu') or os.environ.get('WAVE_GPU'))
@@ -3411,7 +3445,7 @@ def main():
     s.set_enable_page_cache(False); s.set_enable_write_console_messages_to_stdout('--dev' in sys.argv)
     s.set_enable_smooth_scrolling(True)
     s.set_enable_back_forward_navigation_gestures(False)
-    bind_window_modes(win, view, url, GLib, Gdk)
+    bind_window_modes(win, view, url, GLib, Gdk, on_minimize=lambda: to_dock(), on_close=lambda: win.hide())
     win.set_size_request(520, 360)
     if glass:
         view.set_background_color(Gdk.RGBA(0, 0, 0, 0))
@@ -3446,7 +3480,7 @@ def main():
                 return
             except Exception:
                 pass
-        GLib.idle_add(lambda: (win.hide(), False)[1])   # no dock running: just hide; `wave` brings it back
+        GLib.idle_add(lambda: (win.iconify(), False)[1])   # no dock running: standard minimize
     def on_delete(*_):
         # closing hides wave to the system tray; music keeps playing
         if state['quitting']: return False

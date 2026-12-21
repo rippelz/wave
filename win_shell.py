@@ -256,7 +256,38 @@ def _apply_frameless_dwm(hwnd):
     cb = WNDPROC(_wndproc)
     _set_wlong(hwnd, GWLP_WNDPROC, ctypes.cast(cb, ctypes.c_void_p).value)
     _u32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
-    return cb
+    return cb, orig_ptr
+
+
+def _remove_frameless_dwm(hwnd, orig_ptr, native=None):
+    """Restore the native Windows titlebar and frame."""
+    if not hwnd:
+        return
+    if orig_ptr:
+        try:
+            _set_wlong(hwnd, GWLP_WNDPROC, orig_ptr)
+        except Exception:
+            pass
+    if _dwm:
+        try:
+            margins = _MARGINS(0, 0, 0, 0)
+            _dwm.DwmExtendFrameIntoClientArea(wintypes.HWND(hwnd), ctypes.byref(margins))
+        except Exception:
+            pass
+    if native is not None:
+        try:
+            from System.Windows.Forms import FormBorderStyle
+            native.FormBorderStyle = FormBorderStyle.Sizable
+        except Exception:
+            pass
+    try:
+        style = _get_wlong(hwnd, GWL_STYLE)
+        style |= WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU
+        _set_wlong(hwnd, GWL_STYLE, style)
+    except Exception:
+        pass
+    _apply_dark_titlebar(hwnd)
+    _u32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
 
 
 def _apply_window_icon(hwnd, ico_path):
@@ -391,6 +422,7 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
     storage = os.path.join(os.environ.get('LOCALAPPDATA') or conf, 'wave', 'webview2')
     os.makedirs(storage, exist_ok=True)
 
+    use_custom = bool(settings.get('custom_topbar', True))
     state = {
         'quitting': False,
         'hidden': False,
@@ -399,6 +431,8 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         'maximized': False,
         'hwnd': None,
         'wndproc_ref': None,
+        'orig_wndproc': None,
+        'custom_topbar': use_custom,
         'login_win': None,
         'login_done': False,
         'tray': None,
@@ -408,7 +442,7 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         'Wave', url,
         width=1280, height=800,
         min_size=(520, 360),
-        frameless=True,
+        frameless=use_custom,
         easy_drag=False,
         background_color=bg_color,
     )
@@ -447,10 +481,12 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         if hwnd:
             _apply_dark_titlebar(hwnd)
             _apply_window_icon(hwnd, ico_path)
-            if state['wndproc_ref'] is None:
+            if state['custom_topbar'] and state['wndproc_ref'] is None:
                 def _hook_frameless():
-                    if state['wndproc_ref'] is None:
-                        state['wndproc_ref'] = _apply_frameless_dwm(hwnd)
+                    if state['custom_topbar'] and state['wndproc_ref'] is None:
+                        res = _apply_frameless_dwm(hwnd)
+                        if res:
+                            state['wndproc_ref'], state['orig_wndproc'] = res
                 _invoke(_hook_frameless)
         # Route target="_blank" / window.open to the user's real browser
         def _hook_new_win():
@@ -528,6 +564,23 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
                 pass
 
     def handle_window_mode(requested):
+        if requested in ('chrome_on', 'chrome_off'):
+            want = requested == 'chrome_on'
+            state['custom_topbar'] = want
+            def _toggle_chrome():
+                hwnd = _get_hwnd()
+                if not hwnd:
+                    return
+                if want and state['wndproc_ref'] is None:
+                    res = _apply_frameless_dwm(hwnd)
+                    if res:
+                        state['wndproc_ref'], state['orig_wndproc'] = res
+                elif not want and state['wndproc_ref'] is not None:
+                    _remove_frameless_dwm(hwnd, state['orig_wndproc'], getattr(win, 'native', None))
+                    state['wndproc_ref'] = None
+                    state['orig_wndproc'] = None
+            _invoke(_toggle_chrome)
+            return
         if requested == 'drag':
             def _drag():
                 hwnd = _get_hwnd()
