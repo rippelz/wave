@@ -17,12 +17,38 @@ except OSError:
 
 WM_DESTROY = 0x0002
 WM_SETICON = 0x0080
+WM_NCCALCSIZE = 0x0083
+WM_NCHITTEST = 0x0084
+WM_NCLBUTTONDOWN = 0x00A1
 WM_COMMAND = 0x0111
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_USER = 0x0400
 WM_TRAY = WM_USER + 20
+
+GWL_STYLE = -16
+GWLP_WNDPROC = -4
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+WS_MINIMIZEBOX = 0x00020000
+WS_MAXIMIZEBOX = 0x00010000
+WS_SYSMENU = 0x00080000
+HTCAPTION = 2
+HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 10, 11, 12, 13, 14, 15, 16, 17
+SM_CXSIZEFRAME, SM_CYSIZEFRAME, SM_CXPADDEDBORDER = 32, 33, 92
+MONITOR_DEFAULTTONEAREST = 2
+
+SW_RESTORE = 9
+SW_MINIMIZE = 6
+SW_MAXIMIZE = 3
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
 
 ICON_SMALL, ICON_BIG = 0, 1
 IMAGE_ICON = 1
@@ -36,18 +62,50 @@ TPM_RIGHTBUTTON = 0x0002
 TPM_NONOTIFY = 0x0080
 TPM_RETURNCMD = 0x0100
 
-SW_RESTORE = 9
-HWND_TOPMOST = -1
-HWND_NOTOPMOST = -2
-SWP_NOMOVE = 0x0002
-SWP_NOSIZE = 0x0001
-SWP_NOACTIVATE = 0x0010
-
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
 _u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _u32.DefWindowProcW.restype = LRESULT
+_u32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_u32.CallWindowProcW.restype = LRESULT
+_u32.ReleaseCapture.argtypes = []
+_u32.ReleaseCapture.restype = wintypes.BOOL
+_u32.IsZoomed.argtypes = [wintypes.HWND]
+_u32.IsZoomed.restype = wintypes.BOOL
+_u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+_u32.GetSystemMetrics.restype = ctypes.c_int
+_u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_u32.GetWindowRect.restype = wintypes.BOOL
+_u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+_u32.MonitorFromWindow.restype = wintypes.HMONITOR
+
+if ctypes.sizeof(ctypes.c_void_p) == 8:
+    _u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    _u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    _u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    _get_wlong = _u32.GetWindowLongPtrW
+    _set_wlong = _u32.SetWindowLongPtrW
+else:
+    _u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _u32.GetWindowLongW.restype = ctypes.c_long
+    _u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    _u32.SetWindowLongW.restype = ctypes.c_long
+    _get_wlong = _u32.GetWindowLongW
+    _set_wlong = _u32.SetWindowLongW
+
+class _MARGINS(ctypes.Structure):
+    _fields_ = [('cxLeftWidth', ctypes.c_int), ('cxRightWidth', ctypes.c_int), ('cyTopHeight', ctypes.c_int), ('cyBottomHeight', ctypes.c_int)]
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', wintypes.RECT), ('rcWork', wintypes.RECT), ('dwFlags', wintypes.DWORD)]
+
+class _NCCALCSIZE_PARAMS(ctypes.Structure):
+    _fields_ = [('rgrc', wintypes.RECT * 3), ('lppos', ctypes.c_void_p)]
+
+_u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+_u32.GetMonitorInfoW.restype = wintypes.BOOL
 _u32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
 _u32.LoadImageW.restype = wintypes.HANDLE
 _u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -128,6 +186,77 @@ def _apply_dark_titlebar(hwnd):
                 break
         except Exception:
             pass
+
+def _apply_frameless_dwm(hwnd):
+    """Enable native Windows 11 rounded corners, shadow, and resizable border without an OS titlebar."""
+    if not hwnd:
+        return None
+    try:
+        style = _get_wlong(hwnd, GWL_STYLE)
+        style |= WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU
+        _set_wlong(hwnd, GWL_STYLE, style)
+    except Exception:
+        pass
+    if _dwm:
+        try:
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND
+            _dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        except Exception:
+            pass
+        try:
+            margins = _MARGINS(0, 0, 0, 1)
+            _dwm.DwmExtendFrameIntoClientArea(wintypes.HWND(hwnd), ctypes.byref(margins))
+        except Exception:
+            pass
+
+    orig_ptr = _get_wlong(hwnd, GWLP_WNDPROC)
+    if not orig_ptr:
+        return None
+
+    def _wndproc(h, msg, wparam, lparam):
+        if msg == WM_NCCALCSIZE and wparam:
+            params = ctypes.cast(lparam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
+            if _u32.IsZoomed(h):
+                mon = _u32.MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
+                mi = _MONITORINFO()
+                mi.cbSize = ctypes.sizeof(_MONITORINFO)
+                if mon and _u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                    params.rgrc[0] = mi.rcWork
+            else:
+                # Keep invisible Win11 resize borders on left/right/bottom while removing the top titlebar completely
+                pad = _u32.GetSystemMetrics(SM_CXPADDEDBORDER)
+                fx = _u32.GetSystemMetrics(SM_CXSIZEFRAME) + pad
+                fy = _u32.GetSystemMetrics(SM_CYSIZEFRAME) + pad
+                params.rgrc[0].left += fx
+                params.rgrc[0].right -= fx
+                params.rgrc[0].bottom -= fy
+            return 0
+        if msg == WM_NCHITTEST and not _u32.IsZoomed(h):
+            x = ctypes.c_short(lparam & 0xFFFF).value
+            y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+            r = wintypes.RECT()
+            if _u32.GetWindowRect(h, ctypes.byref(r)):
+                pad = _u32.GetSystemMetrics(SM_CXPADDEDBORDER)
+                fx = max(6, _u32.GetSystemMetrics(SM_CXSIZEFRAME) + pad)
+                fy = max(6, _u32.GetSystemMetrics(SM_CYSIZEFRAME) + pad)
+                left = x < r.left + fx
+                right = x >= r.right - fx
+                top = y < r.top + 5
+                bottom = y >= r.bottom - fy
+                if top and left: return HTTOPLEFT
+                if top and right: return HTTOPRIGHT
+                if bottom and left: return HTBOTTOMLEFT
+                if bottom and right: return HTBOTTOMRIGHT
+                if left: return HTLEFT
+                if right: return HTRIGHT
+                if top: return HTTOP
+                if bottom: return HTBOTTOM
+        return _u32.CallWindowProcW(ctypes.c_void_p(orig_ptr), h, msg, wparam, lparam)
+
+    cb = WNDPROC(_wndproc)
+    _set_wlong(hwnd, GWLP_WNDPROC, ctypes.cast(cb, ctypes.c_void_p).value)
+    _u32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    return cb
 
 
 def _apply_window_icon(hwnd, ico_path):
@@ -269,6 +398,7 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         'normal': (1280, 800),
         'maximized': False,
         'hwnd': None,
+        'wndproc_ref': None,
         'login_win': None,
         'login_done': False,
         'tray': None,
@@ -278,6 +408,8 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         'Wave', url,
         width=1280, height=800,
         min_size=(520, 360),
+        frameless=True,
+        easy_drag=False,
         background_color=bg_color,
     )
 
@@ -315,6 +447,11 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         if hwnd:
             _apply_dark_titlebar(hwnd)
             _apply_window_icon(hwnd, ico_path)
+            if state['wndproc_ref'] is None:
+                def _hook_frameless():
+                    if state['wndproc_ref'] is None:
+                        state['wndproc_ref'] = _apply_frameless_dwm(hwnd)
+                _invoke(_hook_frameless)
         # Route target="_blank" / window.open to the user's real browser
         def _hook_new_win():
             native = getattr(win, 'native', None)
@@ -391,6 +528,37 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
                 pass
 
     def handle_window_mode(requested):
+        if requested == 'drag':
+            def _drag():
+                hwnd = _get_hwnd()
+                if hwnd:
+                    _u32.ReleaseCapture()
+                    _u32.SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
+            _invoke(_drag)
+            return
+        if requested == 'minimize':
+            def _min():
+                hwnd = _get_hwnd()
+                if hwnd:
+                    _u32.ShowWindow(hwnd, SW_MINIMIZE)
+            _invoke(_min)
+            return
+        if requested == 'maximize':
+            if state['mode'] != 'full':
+                return
+            def _max_toggle():
+                hwnd = _get_hwnd()
+                if hwnd:
+                    _u32.ShowWindow(hwnd, SW_RESTORE if _u32.IsZoomed(hwnd) else SW_MAXIMIZE)
+            _invoke(_max_toggle)
+            return
+        if requested == 'close':
+            state['hidden'] = True
+            try:
+                win.hide()
+            except Exception:
+                pass
+            return
         if requested in ('pin', 'unpin'):
             want = requested == 'pin' and state['mode'] != 'full'
             try:

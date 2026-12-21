@@ -78,6 +78,19 @@ body:not(.moonglass) #avatar span.photo{background:center/cover}
 body:not(.moonglass) #loginbtn{display:none;height:48px;padding:0 32px;border-radius:500px;background:var(--text);color:var(--bg);font-weight:700;font-size:16px;transition:transform .1s}
 body:not(.moonglass) #loginbtn:hover{transform:scale(1.04)}
 body:not(.moonglass).signedout #loginbtn{display:block}
+/* Custom themed topbar controls (Windows frameless desktop mode only) */
+#winbtns,#miniwin{display:none}
+body.win-chrome #winbtns{display:flex;align-items:center;gap:2px;margin-left:6px;flex:none}
+body.win-chrome:not(.moonglass) #winbtns button{width:34px;height:32px;display:grid;place-items:center;border-radius:6px;color:var(--muted);transition:background .12s,color .12s}
+body.win-chrome:not(.moonglass) #winbtns button:hover{background:var(--hover);color:var(--text)}
+body.win-chrome:not(.moonglass) #winbtns button.win-close:hover{background:#c42b1c;color:#fff}
+body.win-chrome:not(.moonglass) #winbtns svg{width:12px;height:12px}
+body.win-chrome.mini #miniwin{display:flex;align-items:center;gap:2px;margin-left:auto}
+body.win-chrome:not(.moonglass).mini #miniwin button{width:24px;height:22px;display:grid;place-items:center;border-radius:4px;color:var(--muted)}
+body.win-chrome:not(.moonglass).mini #miniwin button:hover{background:var(--hover);color:var(--text)}
+body.win-chrome:not(.moonglass).mini #miniwin button.win-close:hover{background:#c42b1c;color:#fff}
+body.win-chrome:not(.moonglass).mini #miniwin svg{width:10px;height:10px}
+body.win-chrome:not(.moonglass).mini #np{padding-right:4px}
 body:not(.moonglass) .libhead{display:flex;align-items:center;justify-content:space-between;height:56px;gap:8px}
 body:not(.moonglass) .libhead .t{display:flex;align-items:center;gap:12px;font-weight:700;font-size:16px;white-space:nowrap}
 body:not(.moonglass) .libhead .t svg{width:24px;height:24px;color:var(--muted)}
@@ -789,6 +802,9 @@ kbd{background:var(--el2);border-radius:4px;padding:2px 8px;font:12px ui-monospa
   <symbol id="i-stats" viewBox="0 0 16 16"><path d="M2 9.5A1.5 1.5 0 0 1 3.5 8h.5A1.5 1.5 0 0 1 5.5 9.5v4A1.5 1.5 0 0 1 4 15h-.5A1.5 1.5 0 0 1 2 13.5v-4zm4.75-4A1.5 1.5 0 0 1 8.25 4h.5a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-.5a1.5 1.5 0 0 1-1.5-1.5v-8zm4.75-3A1.5 1.5 0 0 1 13 1h.5A1.5 1.5 0 0 1 15 2.5v11a1.5 1.5 0 0 1-1.5 1.5H13a1.5 1.5 0 0 1-1.5-1.5v-11z"/></symbol>
   <symbol id="i-mixer" viewBox="0 0 16 16"><path d="M3.25 1a.75.75 0 0 1 .75.75v6.5a2.25 2.25 0 1 1-1.5 0v-6.5A.75.75 0 0 1 3.25 1zm0 8.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zm0 3a.75.75 0 0 1 .75.75v.75a.75.75 0 0 1-1.5 0v-.75a.75.75 0 0 1 .75-.75zM8 1a.75.75 0 0 1 .75.75v2.5a2.25 2.25 0 1 1-1.5 0v-2.5A.75.75 0 0 1 8 1zm0 4.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zm0 3a.75.75 0 0 1 .75.75v4.75a.75.75 0 0 1-1.5 0V9.5A.75.75 0 0 1 8 8.75zM12.75 1a.75.75 0 0 1 .75.75v8.5a2.25 2.25 0 1 1-1.5 0v-8.5a.75.75 0 0 1 .75-.75zm0 10.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5z"/></symbol>
   <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1l1.55 4.45L14 7l-4.45 1.55L8 13l-1.55-4.45L2 7l4.45-1.55L8 1zm5.2 9.2l.7 2 .9.3-.9.3-.7 2-.7-2-.9-.3.9-.3.7-2zM2.8 1.4l.55 1.55 1.55.55-1.55.55-.55 1.55-.55-1.55L.7 3.5l1.55-.55.55-1.55z"/></symbol>
+  <symbol id="i-wmin" viewBox="0 0 12 12"><rect x="1" y="5.5" width="10" height="1.2" rx=".5"/></symbol>
+  <symbol id="i-wmax" viewBox="0 0 12 12"><path d="M2 2h8v8H2V2zm1.2 1.2v5.6h5.6V3.2H3.2z"/></symbol>
+  <symbol id="i-wclose" viewBox="0 0 12 12"><path d="M2.2 1.3 6 5.1l3.8-3.8.9.9L6.9 6l3.8 3.8-.9.9L6 6.9l-3.8 3.8-.9-.9L5.1 6 1.3 2.2z"/></symbol>
 </svg>
 
 <div id="app">
@@ -807,6 +823,11 @@ kbd{background:var(--el2);border-radius:4px;padding:2px 8px;font:12px ui-monospa
         <button id="qclear" title="Clear search"><svg><use href="#i-x"/></svg></button><span class="div"></span>
       </label>
       <button id="loginbtn">Sign in</button><button id="avatar" title="Account"><span>W</span></button>
+      <div id="winbtns" aria-label="Window controls">
+        <button class="win-min" data-win="minimize" title="Minimize"><svg><use href="#i-wmin"/></svg></button>
+        <button class="win-max" data-win="maximize" title="Maximize"><svg><use href="#i-wmax"/></svg></button>
+        <button class="win-close" data-win="close" title="Close to tray"><svg><use href="#i-wclose"/></svg></button>
+      </div>
     </div>
     <div class="commands">
       <button id="appmenu">Organize ▾</button>
@@ -865,6 +886,10 @@ kbd{background:var(--el2);border-radius:4px;padding:2px 8px;font:12px ui-monospa
     <button id="fold" title="Close pane (Esc)" aria-label="Close pane"><svg><use href="#i-left"/></svg></button>
     <button id="minipin" title="Keep on top" aria-pressed="false"><svg><use href="#i-pin"/></svg></button>
     <button id="restorebtn" title="Return to full player (Ctrl+M)">Full player <svg><use href="#i-full"/></svg></button>
+    <div id="miniwin" aria-label="Window controls">
+      <button class="win-min" data-win="minimize" title="Minimize"><svg><use href="#i-wmin"/></svg></button>
+      <button class="win-close" data-win="close" title="Close to tray"><svg><use href="#i-wclose"/></svg></button>
+    </div>
   </nav>
   <footer id="bar">
     <div id="np"></div>
@@ -934,13 +959,13 @@ function applyChrome(mg) {
   const path = $('#path'), sbar = $('#sbar'), lib = $('#lib'), libhead = $('.libhead', lib), rt = $('#rt'), mute = $('#mute');
   const appmenu = $('#appmenu'), back = $('#back'), fwd = $('#fwd'), home = $('#homebtn'), browse = $('#browsebtn');
   const create = $('#createbtn'), lyrb = $('#lyrbtn'), npvb = $('#npvbtn'), qb = $('#qbtn'), mixb = $('#mixbtn');
-  const setb = $('#settingsbtn'), login = $('#loginbtn'), av = $('#avatar'), libtog = $('#libtoggle');
+  const setb = $('#settingsbtn'), login = $('#loginbtn'), av = $('#avatar'), libtog = $('#libtoggle'), winb = $('#winbtns');
   if (mg) {
     nav.insertBefore(back, path); nav.insertBefore(fwd, path);
     back.className = 'arrow'; fwd.className = 'arrow';
     path.insertBefore(home, $('#crumbs'));
     home.innerHTML = '<img src="/icon.png" alt="">Wave'; home.title = 'Music Guide'; home.classList.remove('on');
-    nav.append(sbar, login, av);
+    nav.append(sbar, login, av, winb);
     $('#q').placeholder = 'Search YouTube Music';
     login.textContent = 'Sign in';
     cmds.insertBefore(appmenu, $('#minibtn'));
@@ -964,7 +989,7 @@ function applyChrome(mg) {
     home.title = 'Home'; home.innerHTML = ico(view.name === 'home' ? 'home' : 'home-o'); home.classList.toggle('on', view.name === 'home');
     sbar.appendChild(browse);
     $('#q').placeholder = 'What do you want to play?';
-    tr.append(setb, login, av);
+    tr.append(setb, login, av, winb);
     setb.className = 'tbtn';
     login.textContent = 'Log in';
     libhead.append(libtog, create);
@@ -3782,6 +3807,18 @@ api('init').then(d => {
   DESKTOP = !!(d.desktop || window.webkit?.messageHandlers?.waveWindow);
   PLATFORM = d.platform || '';
   if (d.confDir) CONF_DIR = d.confDir;
+  if (DESKTOP && PLATFORM === 'win32') {
+    document.body.classList.add('win-chrome');
+    $$('[data-win]').forEach(b => b.onclick = e => { e.stopPropagation(); windowMode(b.dataset.win); });
+    const isInteractive = el => !!el?.closest('button,input,textarea,select,a,label,.slider,[data-act],[data-go]');
+    $('#top').addEventListener('mousedown', e => {
+      if (e.button !== 0 || isInteractive(e.target)) return;
+      if (e.detail === 2) { windowMode('maximize'); return; }
+      windowMode('drag');
+    });
+    $('#bar').addEventListener('mousedown', e => { if (mini && e.button === 0 && !isInteractive(e.target)) windowMode('drag'); });
+    $('#minitabs').addEventListener('mousedown', e => { if (mini && e.button === 0 && !isInteractive(e.target)) windowMode('drag'); });
+  }
   if (!DESKTOP) {
     document.body.classList.add('browser');
     $('#minipin').hidden = true;

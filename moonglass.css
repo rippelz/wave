@@ -484,3 +484,41 @@ body.browser.mini[data-drawer]:not([data-drawer=""]) #app {height:min(506px,100v
   .topres .sb {align-self:start}
 }
 
+/* Windows frameless Aero Dusk caption buttons (only shown on Windows desktop) */
+body.win-chrome.moonglass #winbtns {
+  display:flex;align-items:stretch;gap:0;margin-left:6px;align-self:flex-start;
+  border:1px solid #0b1117;border-top:0;border-radius:0 0 4px 4px;overflow:hidden;
+  box-shadow:0 1px 1px #e5f5ff44;
+}
+body.win-chrome.moonglass #winbtns button {
+  width:28px;height:21px;display:grid;place-items:center;color:#e6f2fb;
+  background:linear-gradient(#5c6b78cc,#394550cc 48%,#222b33dd 52%,#34424ecc);
+  box-shadow:inset 0 1px #ffffff55,inset 1px 0 #ffffff24;
+  border-right:1px solid #0d141c;transition:background .12s,box-shadow .12s;
+}
+body.win-chrome.moonglass #winbtns button:last-child {border-right:0;width:40px}
+body.win-chrome.moonglass #winbtns button:hover {
+  background:linear-gradient(#79b4de,#478fc6 48%,#23669c 52%,#4c99d2);
+  box-shadow:inset 0 1px #eefaffaa,0 0 6px #6ed4ff88;color:#fff;
+}
+body.win-chrome.moonglass #winbtns button.win-close {
+  background:linear-gradient(#b55450d8,#8c2c27dd 48%,#6c1814e8 52%,#8e2f2ad8);
+}
+body.win-chrome.moonglass #winbtns button.win-close:hover {
+  background:linear-gradient(#f07167,#d13429 48%,#a81810 52%,#d64236);
+  box-shadow:inset 0 1px #ffd4d0aa,0 0 8px #ff5c4daa;color:#fff;
+}
+body.win-chrome.moonglass #winbtns svg {width:10px;height:10px;filter:drop-shadow(0 1px 1px #000b)}
+body.win-chrome.moonglass.mini #miniwin {
+  display:flex;align-items:center;gap:2px;border-left:1px solid #ffffff28;padding-left:4px;margin-left:2px;
+}
+body.win-chrome.moonglass.mini #miniwin button {
+  width:22px;height:20px;padding:0;display:grid;place-items:center;border-radius:2px;
+}
+body.win-chrome.moonglass.mini #miniwin button.win-close:hover {
+  background:linear-gradient(#e5645b,#bf281e 50%,#94140d 52%,#be352b);
+  box-shadow:inset 0 1px #ffccc7aa;color:#fff;
+}
+body.win-chrome.moonglass.mini #miniwin svg {width:10px;height:10px}
+
+

@@ -185,7 +185,7 @@ DEFAULTS = {
 
 def load(path, default):
     try:
-        with open(path, encoding='utf-8') as f: return json.load(f)
+        with open(path, encoding='utf-8-sig') as f: return json.load(f)
     except Exception: return default
 
 def save(path, data):
