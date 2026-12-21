@@ -36,7 +36,9 @@ WS_MAXIMIZEBOX = 0x00010000
 WS_SYSMENU = 0x00080000
 HTCAPTION = 2
 HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 10, 11, 12, 13, 14, 15, 16, 17
+SM_SWAPBUTTON = 23
 SM_CXSIZEFRAME, SM_CYSIZEFRAME, SM_CXPADDEDBORDER = 32, 33, 92
+VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
 MONITOR_DEFAULTTONEAREST = 2
 
 SW_RESTORE = 9
@@ -49,6 +51,7 @@ SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+SWP_ASYNCWINDOWPOS = 0x4000
 
 ICON_SMALL, ICON_BIG = 0, 1
 IMAGE_ICON = 1
@@ -75,6 +78,8 @@ _u32.IsZoomed.argtypes = [wintypes.HWND]
 _u32.IsZoomed.restype = wintypes.BOOL
 _u32.GetSystemMetrics.argtypes = [ctypes.c_int]
 _u32.GetSystemMetrics.restype = ctypes.c_int
+_u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+_u32.GetAsyncKeyState.restype = ctypes.c_short
 _u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 _u32.GetWindowRect.restype = wintypes.BOOL
 _u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -187,6 +192,117 @@ def _apply_dark_titlebar(hwnd):
         except Exception:
             pass
 
+_FRAMELESS_HOOK_CS = r"""
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public class WaveFramelessHook : NativeWindow {
+    const int WM_NCCALCSIZE = 0x0083;
+    const int WM_NCHITTEST = 0x0084;
+    const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+    const int SM_CXSIZEFRAME = 32, SM_CYSIZEFRAME = 33, SM_CXPADDEDBORDER = 92;
+    const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int left, top, right, bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO { public uint cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NCCALCSIZE_PARAMS { public RECT rgrc0, rgrc1, rgrc2; public IntPtr lppos; }
+
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint dwFlags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    public WaveFramelessHook(IntPtr hwnd) { AssignHandle(hwnd); }
+    public void Detach() { if (Handle != IntPtr.Zero) ReleaseHandle(); }
+
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero) {
+            var p = Marshal.PtrToStructure<NCCALCSIZE_PARAMS>(m.LParam);
+            if (IsZoomed(m.HWnd)) {
+                IntPtr mon = MonitorFromWindow(m.HWnd, MONITOR_DEFAULTTONEAREST);
+                var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+                if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi)) {
+                    p.rgrc0 = mi.rcWork;
+                }
+            } else {
+                int pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                int fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
+                int fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
+                p.rgrc0.left += fx;
+                p.rgrc0.right -= fx;
+                p.rgrc0.bottom -= fy;
+            }
+            Marshal.StructureToPtr(p, m.LParam, false);
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        if (m.Msg == WM_NCHITTEST && !IsZoomed(m.HWnd)) {
+            long lp = m.LParam.ToInt64();
+            int x = unchecked((short)(lp & 0xFFFF));
+            int y = unchecked((short)((lp >> 16) & 0xFFFF));
+            RECT r;
+            if (GetWindowRect(m.HWnd, out r)) {
+                int pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                int fx = Math.Max(6, GetSystemMetrics(SM_CXSIZEFRAME) + pad);
+                int fy = Math.Max(6, GetSystemMetrics(SM_CYSIZEFRAME) + pad);
+                bool left = x < r.left + fx;
+                bool right = x >= r.right - fx;
+                bool top = y < r.top + 5;
+                bool bottom = y >= r.bottom - fy;
+                if (top && left) { m.Result = (IntPtr)HTTOPLEFT; return; }
+                if (top && right) { m.Result = (IntPtr)HTTOPRIGHT; return; }
+                if (bottom && left) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
+                if (bottom && right) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
+                if (left) { m.Result = (IntPtr)HTLEFT; return; }
+                if (right) { m.Result = (IntPtr)HTRIGHT; return; }
+                if (top) { m.Result = (IntPtr)HTTOP; return; }
+                if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
+            }
+        }
+        base.WndProc(ref m);
+    }
+}
+"""
+_FRAMELESS_HOOK_LOCK = threading.Lock()
+_FRAMELESS_HOOK_CLS = False  # False = uncompiled, None = unavailable, Type = compiled
+
+
+def _get_frameless_hook_type():
+    """Compile a pure-CLR NativeWindow subclass so WndProc never acquires the Python GIL."""
+    global _FRAMELESS_HOOK_CLS
+    if _FRAMELESS_HOOK_CLS is not False:
+        return _FRAMELESS_HOOK_CLS
+    with _FRAMELESS_HOOK_LOCK:
+        if _FRAMELESS_HOOK_CLS is not False:
+            return _FRAMELESS_HOOK_CLS
+        try:
+            import clr
+            clr.AddReference('System')
+            clr.AddReference('System.Windows.Forms')
+            import Microsoft.CSharp as CS
+            import System.CodeDom.Compiler as CDC
+            cp = CS.CSharpCodeProvider()
+            params = CDC.CompilerParameters()
+            params.GenerateInMemory = True
+            params.ReferencedAssemblies.Add('System.dll')
+            params.ReferencedAssemblies.Add('System.Windows.Forms.dll')
+            res = cp.CompileAssemblyFromSource(params, _FRAMELESS_HOOK_CS)
+            if res.Errors.Count == 0:
+                _FRAMELESS_HOOK_CLS = res.CompiledAssembly.GetType('WaveFramelessHook')
+            else:
+                _FRAMELESS_HOOK_CLS = None
+        except Exception:
+            _FRAMELESS_HOOK_CLS = None
+        return _FRAMELESS_HOOK_CLS
+
+
 def _apply_frameless_dwm(hwnd):
     """Enable native Windows 11 rounded corners, shadow, and resizable border without an OS titlebar."""
     if not hwnd:
@@ -206,6 +322,17 @@ def _apply_frameless_dwm(hwnd):
         try:
             margins = _MARGINS(0, 0, 0, 1)
             _dwm.DwmExtendFrameIntoClientArea(wintypes.HWND(hwnd), ctypes.byref(margins))
+        except Exception:
+            pass
+
+    # Prefer pure-CLR NativeWindow hook so Win32 message dispatch never waits on the Python GIL.
+    hook_cls = _get_frameless_hook_type()
+    if hook_cls is not None:
+        try:
+            import System
+            hook = System.Activator.CreateInstance(hook_cls, System.IntPtr(int(hwnd)))
+            _u32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+            return ('native', hook)
         except Exception:
             pass
 
@@ -256,18 +383,25 @@ def _apply_frameless_dwm(hwnd):
     cb = WNDPROC(_wndproc)
     _set_wlong(hwnd, GWLP_WNDPROC, ctypes.cast(cb, ctypes.c_void_p).value)
     _u32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
-    return cb, orig_ptr
+    return ('ctypes', (cb, orig_ptr))
 
 
-def _remove_frameless_dwm(hwnd, orig_ptr, native=None):
+def _remove_frameless_dwm(hwnd, hook_ref, native=None):
     """Restore the native Windows titlebar and frame."""
     if not hwnd:
         return
-    if orig_ptr:
-        try:
-            _set_wlong(hwnd, GWLP_WNDPROC, orig_ptr)
-        except Exception:
-            pass
+    if hook_ref:
+        kind, val = hook_ref
+        if kind == 'native':
+            try:
+                val.Detach()
+            except Exception:
+                pass
+        elif kind == 'ctypes' and val and val[1]:
+            try:
+                _set_wlong(hwnd, GWLP_WNDPROC, val[1])
+            except Exception:
+                pass
     if _dwm:
         try:
             margins = _MARGINS(0, 0, 0, 0)
@@ -430,8 +564,8 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         'normal': (1280, 800),
         'maximized': False,
         'hwnd': None,
-        'wndproc_ref': None,
-        'orig_wndproc': None,
+        'frameless_hook': None,
+        'new_win_hooked': False,
         'custom_topbar': use_custom,
         'login_win': None,
         'login_done': False,
@@ -447,26 +581,50 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         background_color=bg_color,
     )
 
+    def _safe_wrap(fn):
+        def _wrapped():
+            try:
+                fn()
+            except Exception:
+                pass
+        return _wrapped
+
     def _invoke(fn):
-        """Run a WinForms UI callback on the window's STA thread when available."""
+        """Run a WinForms UI callback synchronously on the window's STA thread."""
         native = getattr(win, 'native', None)
-        if native is not None:
+        if native is not None and not getattr(native, 'IsDisposed', False):
             try:
                 from System import Action
+                wrapped = _safe_wrap(fn)
                 if getattr(native, 'InvokeRequired', False):
-                    native.Invoke(Action(fn))
+                    native.Invoke(Action(wrapped))
                 else:
-                    fn()
+                    wrapped()
                 return True
             except Exception:
                 pass
         return False
 
-    def _get_hwnd():
-        if state['hwnd']:
-            return state['hwnd']
+    def _begin_invoke(fn, defer=False):
+        """Run a WinForms UI callback asynchronously on the window's STA thread."""
         native = getattr(win, 'native', None)
-        if native is not None:
+        if native is not None and not getattr(native, 'IsDisposed', False):
+            try:
+                from System import Action
+                wrapped = _safe_wrap(fn)
+                if defer or getattr(native, 'InvokeRequired', False):
+                    native.BeginInvoke(Action(wrapped))
+                else:
+                    wrapped()
+                return True
+            except Exception:
+                pass
+        return False
+
+    def _get_hwnd_ui():
+        """Read HWND on the UI thread (updating cache)."""
+        native = getattr(win, 'native', None)
+        if native is not None and not getattr(native, 'IsDisposed', False):
             try:
                 h = int(native.Handle.ToInt64())
                 if h:
@@ -474,42 +632,48 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
                     return h
             except Exception:
                 pass
-        return None
+        return state['hwnd']
+
+    def _get_hwnd():
+        if state['hwnd']:
+            return state['hwnd']
+        _invoke(_get_hwnd_ui)
+        return state['hwnd']
 
     def _style_window():
-        hwnd = _get_hwnd()
-        if hwnd:
-            _apply_dark_titlebar(hwnd)
-            _apply_window_icon(hwnd, ico_path)
-            if state['custom_topbar'] and state['wndproc_ref'] is None:
-                def _hook_frameless():
-                    if state['custom_topbar'] and state['wndproc_ref'] is None:
-                        res = _apply_frameless_dwm(hwnd)
-                        if res:
-                            state['wndproc_ref'], state['orig_wndproc'] = res
-                _invoke(_hook_frameless)
-        # Route target="_blank" / window.open to the user's real browser
-        def _hook_new_win():
-            native = getattr(win, 'native', None)
-            if not native:
-                return
-            try:
-                wb = getattr(native, 'browser', None)
-                wv = getattr(wb, 'webview', None)
-                core = getattr(wv, 'CoreWebView2', None)
-                if core is not None:
-                    def on_new_win(_sender, args):
-                        try:
-                            uri = str(args.Uri or '')
-                            args.Handled = True
-                            if uri.startswith(('http://', 'https://')):
-                                open_url(uri)
-                        except Exception:
-                            pass
-                    core.NewWindowRequested += on_new_win
-            except Exception:
-                pass
-        _invoke(_hook_new_win)
+        if state['custom_topbar']:
+            # Warm the pure-CLR hook compiler off the UI thread before invoking.
+            _get_frameless_hook_type()
+        def _apply_all():
+            hwnd = _get_hwnd_ui()
+            if hwnd:
+                _apply_dark_titlebar(hwnd)
+                _apply_window_icon(hwnd, ico_path)
+                if state['custom_topbar'] and state['frameless_hook'] is None:
+                    res = _apply_frameless_dwm(hwnd)
+                    if res:
+                        state['frameless_hook'] = res
+            if not state['new_win_hooked']:
+                native = getattr(win, 'native', None)
+                if native is not None:
+                    try:
+                        wb = getattr(native, 'browser', None)
+                        wv = getattr(wb, 'webview', None)
+                        core = getattr(wv, 'CoreWebView2', None)
+                        if core is not None:
+                            def on_new_win(_sender, args):
+                                try:
+                                    uri = str(args.Uri or '')
+                                    args.Handled = True
+                                    if uri.startswith(('http://', 'https://')):
+                                        open_url(uri)
+                                except Exception:
+                                    pass
+                            core.NewWindowRequested += on_new_win
+                            state['new_win_hooked'] = True
+                    except Exception:
+                        pass
+        _invoke(_apply_all)
 
     def _dpi_scale():
         hwnd = _get_hwnd()
@@ -535,98 +699,120 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
                 pass
         return 1.0
 
-    def _set_client_bounds(min_w, min_h, target_w, target_h, max_h=None):
+    def _set_client_bounds_ui(min_w, min_h, target_w, target_h, max_h=None):
+        """Must run on the WinForms UI thread."""
+        from System.Drawing import Size
+        from System.Windows.Forms import FormWindowState
+        native = win.native
+        scale = _dpi_scale()
+        if native.WindowState == FormWindowState.Maximized:
+            native.WindowState = FormWindowState.Normal
+        # Clear max before growing so WinForms doesn't clamp
+        native.MaximumSize = Size(0, 0)
+        frame_w = max(0, int(native.Width - native.ClientSize.Width))
+        frame_h = max(0, int(native.Height - native.ClientSize.Height))
+        smin_w = int(round(min_w * scale)) + frame_w
+        smin_h = int(round(min_h * scale)) + frame_h
+        native.MinimumSize = Size(smin_w, smin_h)
+        if target_w and target_h:
+            cw = int(round(target_w * scale))
+            ch = int(round(target_h * scale))
+            native.ClientSize = Size(cw, ch)
+        if max_h is not None:
+            native.MaximumSize = Size(int(round(4096 * scale)) + frame_w, int(round(max_h * scale)) + frame_h)
+
+    def _set_on_top(want):
+        """Set TopMost on the WinForms UI thread (never via pywebview's off-thread property set)."""
+        want = bool(want)
         def _do():
-            from System.Drawing import Size
-            from System.Windows.Forms import FormWindowState
-            native = win.native
-            scale = _dpi_scale()
-            if native.WindowState == FormWindowState.Maximized:
-                native.WindowState = FormWindowState.Normal
-            # Clear max before growing so WinForms doesn't clamp
-            native.MaximumSize = Size(0, 0)
-            frame_w = max(0, int(native.Width - native.ClientSize.Width))
-            frame_h = max(0, int(native.Height - native.ClientSize.Height))
-            smin_w = int(round(min_w * scale)) + frame_w
-            smin_h = int(round(min_h * scale)) + frame_h
-            native.MinimumSize = Size(smin_w, smin_h)
-            if target_w and target_h:
-                cw = int(round(target_w * scale))
-                ch = int(round(target_h * scale))
-                native.ClientSize = Size(cw, ch)
-            if max_h is not None:
-                native.MaximumSize = Size(int(round(4096 * scale)) + frame_w, int(round(max_h * scale)) + frame_h)
-        if not _invoke(_do):
-            try:
-                if target_w and target_h:
-                    win.resize(int(target_w), int(target_h))
-            except Exception:
-                pass
+            native = getattr(win, 'native', None)
+            if native is not None and not getattr(native, 'IsDisposed', False):
+                native.TopMost = want
+            else:
+                hwnd = _get_hwnd_ui()
+                if hwnd:
+                    _u32.SetWindowPos(hwnd, HWND_TOPMOST if want else HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+        if not _begin_invoke(_do):
+            hwnd = state['hwnd']
+            if hwnd:
+                _u32.SetWindowPos(hwnd, HWND_TOPMOST if want else HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
 
     def handle_window_mode(requested):
         if requested in ('chrome_on', 'chrome_off'):
             want = requested == 'chrome_on'
             state['custom_topbar'] = want
+            if want:
+                _get_frameless_hook_type()
             def _toggle_chrome():
-                hwnd = _get_hwnd()
+                hwnd = _get_hwnd_ui()
                 if not hwnd:
                     return
-                if want and state['wndproc_ref'] is None:
+                if want and state['frameless_hook'] is None:
                     res = _apply_frameless_dwm(hwnd)
                     if res:
-                        state['wndproc_ref'], state['orig_wndproc'] = res
-                elif not want and state['wndproc_ref'] is not None:
-                    _remove_frameless_dwm(hwnd, state['orig_wndproc'], getattr(win, 'native', None))
-                    state['wndproc_ref'] = None
-                    state['orig_wndproc'] = None
-            _invoke(_toggle_chrome)
+                        state['frameless_hook'] = res
+                elif not want and state['frameless_hook'] is not None:
+                    _remove_frameless_dwm(hwnd, state['frameless_hook'], getattr(win, 'native', None))
+                    state['frameless_hook'] = None
+                    _get_hwnd_ui()
+            _begin_invoke(_toggle_chrome)
             return
         if requested == 'drag':
             def _drag():
-                hwnd = _get_hwnd()
-                if hwnd:
-                    _u32.ReleaseCapture()
-                    _u32.SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
-            _invoke(_drag)
+                hwnd = _get_hwnd_ui()
+                if not hwnd:
+                    return
+                # Only enter the modal move loop if the primary mouse button is still held
+                primary_vk = VK_RBUTTON if _u32.GetSystemMetrics(SM_SWAPBUTTON) else VK_LBUTTON
+                if not (_u32.GetAsyncKeyState(primary_vk) & 0x8000):
+                    return
+                _u32.ReleaseCapture()
+                _u32.SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
+            _begin_invoke(_drag)
             return
         if requested == 'minimize':
             def _min():
-                hwnd = _get_hwnd()
+                hwnd = _get_hwnd_ui()
                 if hwnd:
                     _u32.ShowWindow(hwnd, SW_MINIMIZE)
-            _invoke(_min)
+            _begin_invoke(_min)
             return
         if requested == 'maximize':
             if state['mode'] != 'full':
                 return
             def _max_toggle():
-                hwnd = _get_hwnd()
+                hwnd = _get_hwnd_ui()
                 if hwnd:
                     _u32.ShowWindow(hwnd, SW_RESTORE if _u32.IsZoomed(hwnd) else SW_MAXIMIZE)
-            _invoke(_max_toggle)
+            _begin_invoke(_max_toggle)
             return
         if requested == 'close':
             state['hidden'] = True
-            try:
-                win.hide()
-            except Exception:
-                pass
+            def _hide():
+                native = getattr(win, 'native', None)
+                if native is not None and not getattr(native, 'IsDisposed', False):
+                    native.Hide()
+            if not _begin_invoke(_hide):
+                try:
+                    win.hide()
+                except Exception:
+                    pass
             return
         if requested in ('pin', 'unpin'):
             want = requested == 'pin' and state['mode'] != 'full'
-            try:
-                win.on_top = want
-            except Exception:
-                hwnd = _get_hwnd()
-                if hwnd:
-                    _u32.SetWindowPos(hwnd, HWND_TOPMOST if want else HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            _set_on_top(want)
             return
         if requested not in ('full', 'mini', 'drawer') or requested == state['mode']:
             return
-        if state['mode'] == 'full':
-            def _capture():
-                from System.Windows.Forms import FormWindowState
-                native = win.native
+
+        prev_mode = state['mode']
+        state['mode'] = requested
+        def _switch_mode():
+            from System.Windows.Forms import FormWindowState
+            native = getattr(win, 'native', None)
+            if native is None or getattr(native, 'IsDisposed', False):
+                return
+            if prev_mode == 'full':
                 scale = _dpi_scale()
                 state['maximized'] = (native.WindowState == FormWindowState.Maximized)
                 if not state['maximized']:
@@ -634,62 +820,66 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
                         max(520, int(round(native.ClientSize.Width / scale))),
                         max(360, int(round(native.ClientSize.Height / scale))),
                     )
-            if not _invoke(_capture):
-                state['normal'] = (max(520, int(win.width or 1280)), max(360, int(win.height or 800)))
-                state['maximized'] = False
-
-        prev_mode = state['mode']
-        state['mode'] = requested
-        if requested == 'full':
+            if requested == 'full':
+                native.TopMost = False
+                nw, nh = state['normal']
+                _set_client_bounds_ui(520, 360, None if state['maximized'] else nw, None if state['maximized'] else nh, max_h=None)
+                if state['maximized']:
+                    native.WindowState = FormWindowState.Maximized
+                return
+            # Keep user's manual width when switching between mini <-> drawer
+            cur_w = 426
+            if prev_mode != 'full':
+                cur_w = max(392, int(round(native.ClientSize.Width / _dpi_scale())))
+            if requested == 'mini':
+                _set_client_bounds_ui(392, 164, cur_w, 164, max_h=164)
+            else:
+                _set_client_bounds_ui(392, 340, cur_w, 506, max_h=None)
+        if not _begin_invoke(_switch_mode):
             try:
-                win.on_top = False
+                if requested == 'full':
+                    nw, nh = state['normal']
+                    win.resize(int(nw), int(nh))
+                elif requested == 'mini':
+                    win.resize(426, 164)
+                else:
+                    win.resize(426, 506)
             except Exception:
                 pass
-            nw, nh = state['normal']
-            _set_client_bounds(520, 360, None if state['maximized'] else nw, None if state['maximized'] else nh, max_h=None)
-            if state['maximized']:
-                def _max():
-                    from System.Windows.Forms import FormWindowState
-                    win.native.WindowState = FormWindowState.Maximized
-                _invoke(_max)
-            return
-
-        # Keep user's manual width when switching between mini <-> drawer
-        cur_w = 426
-        if prev_mode != 'full':
-            def _read_w():
-                nonlocal cur_w
-                cur_w = max(392, int(round(win.native.ClientSize.Width / _dpi_scale())))
-            _invoke(_read_w)
-        if requested == 'mini':
-            _set_client_bounds(392, 164, cur_w, 164, max_h=164)
-        else:
-            _set_client_bounds(392, 340, cur_w, 506, max_h=None)
 
     def raise_win():
         state['hidden'] = False
-        try:
-            win.show()
-        except Exception:
-            pass
-        hwnd = _get_hwnd()
-        if hwnd:
-            if _u32.IsIconic(hwnd):
-                _u32.ShowWindow(hwnd, SW_RESTORE)
-            _u32.SetForegroundWindow(hwnd)
-        def _act():
-            win.native.Activate()
-        _invoke(_act)
+        def _show():
+            native = getattr(win, 'native', None)
+            if native is not None and not getattr(native, 'IsDisposed', False):
+                native.Show()
+            hwnd = _get_hwnd_ui()
+            if hwnd:
+                if _u32.IsIconic(hwnd):
+                    _u32.ShowWindow(hwnd, SW_RESTORE)
+                _u32.SetForegroundWindow(hwnd)
+            if native is not None and not getattr(native, 'IsDisposed', False):
+                native.Activate()
+        if not _begin_invoke(_show):
+            try:
+                win.show()
+            except Exception:
+                pass
 
     def toggle_win():
-        hwnd = _get_hwnd()
+        hwnd = state['hwnd']
         visible = (not state['hidden']) and (bool(_u32.IsWindowVisible(hwnd)) if hwnd else True)
         if visible:
             state['hidden'] = True
-            try:
-                win.hide()
-            except Exception:
-                pass
+            def _hide():
+                native = getattr(win, 'native', None)
+                if native is not None and not getattr(native, 'IsDisposed', False):
+                    native.Hide()
+            if not _begin_invoke(_hide):
+                try:
+                    win.hide()
+                except Exception:
+                    pass
         else:
             raise_win()
 
@@ -717,10 +907,15 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
         if state['quitting']:
             return True
         state['hidden'] = True
-        try:
-            win.hide()
-        except Exception:
-            return True
+        def _hide():
+            native = getattr(win, 'native', None)
+            if native is not None and not getattr(native, 'IsDisposed', False):
+                native.Hide()
+        if not _begin_invoke(_hide, defer=True):
+            try:
+                win.hide()
+            except Exception:
+                return True
         return False
 
     win.events.closing += on_closing
@@ -805,13 +1000,22 @@ def run(url, *, here, conf, settings, player, signin_url, on_login_cookies, set_
 
         def _watch():
             time.sleep(1.5)
-            # Apply dark titlebar + icon to login window
+            # Apply dark titlebar + icon to login window on its UI thread
             try:
                 lnat = getattr(lw, 'native', None)
-                if lnat:
-                    lh = int(lnat.Handle.ToInt64())
-                    _apply_dark_titlebar(lh)
-                    _apply_window_icon(lh, ico_path)
+                if lnat and not getattr(lnat, 'IsDisposed', False):
+                    from System import Action
+                    def _style_login():
+                        try:
+                            lh = int(lnat.Handle.ToInt64())
+                            _apply_dark_titlebar(lh)
+                            _apply_window_icon(lh, ico_path)
+                        except Exception:
+                            pass
+                    if getattr(lnat, 'InvokeRequired', False):
+                        lnat.BeginInvoke(Action(_style_login))
+                    else:
+                        _style_login()
             except Exception:
                 pass
             while state['login_win'] is lw and not state['login_done'] and not state['quitting']:
