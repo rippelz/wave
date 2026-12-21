@@ -1,8 +1,26 @@
 # wave
 
-Light YouTube Music player (GTK + WebKit), with MPRIS, tray, downloads, audio mixer, listening stats, synced lyrics (lrclib + optional local Whisper sync), Discord rich presence, and a toggleable Moonglass desktop theme.
+Light YouTube Music player (WebKitGTK on Linux, Edge WebView2 on Windows), with MPRIS / tray, downloads, audio mixer, listening stats, synced lyrics (lrclib + optional local Whisper sync), and Discord rich presence.
 
-## Install (Arch)
+## Install
+
+### Windows (10 / 11)
+
+Open PowerShell and run:
+
+```powershell
+irm https://raw.githubusercontent.com/rippelz/wave/main/install.ps1 | iex
+```
+
+Or from a cloned repo:
+
+```powershell
+.\install.ps1
+```
+
+`install.ps1` automatically installs any missing tools via `winget` (Python, `mpv`, `ffmpeg`, `deno`, Edge WebView2 if needed), creates a lightweight venv (`ytmusicapi`, `pywebview`, `yt-dlp`), and sets up a Start Menu & Desktop shortcut plus the `wave` command.
+
+### Linux (Arch)
 
 ```sh
 sudo pacman -S --needed python-gobject webkit2gtk-4.1 mpv yt-dlp nodejs
@@ -11,7 +29,7 @@ sudo pacman -S --needed python-gobject webkit2gtk-4.1 mpv yt-dlp nodejs
 
 `install.sh` creates a venv (with system site-packages for PyGObject), installs `ytmusicapi`, and sets up `~/.local/bin/wave`, a desktop entry and the icon.
 
-Login/session data lives in `~/.config/wave` and is never stored in the repo.
+Login/session data lives in `~/.config/wave` (Linux) or `%APPDATA%\wave` (Windows) and is never stored in the repo.
 
 ## Features
 
@@ -21,14 +39,3 @@ Login/session data lives in `~/.config/wave` and is never stored in the repo.
 - **Synced lyrics**: Automatic lrclib lookup, manual tap-to-sync, and optional local Whisper alignment/generation (`faster-whisper`).
 - **Listening stats**: Play counts, streaks, 14-day activity chart, and top artists/albums/tracks.
 - **Compact player**: Press **Ctrl+M** (or use the menu / **Compact** button) to switch between the full library window and the compact mini player with fold-out Library, Search, Queue, Lyrics, and Mixer panes plus always-on-top pinning.
-
-## Moonglass theme
-
-Open **Settings → Theme** and toggle **Moonglass theme** on or off at any time.
-
-When enabled, wave switches to the Aero-inspired Moonglass Dusk player shell
-with a desktop toolbar, breadcrumbs, library tree, **Songs / Artists / Albums /
-Playlists** views, Selawik font, and installed MoonglassAero desktop icons when
-available (with system fonts and built-in icons as fallbacks). Window
-decorations, translucency, and always-on-top behavior depend on the desktop
-compositor. Custom `user.css` still loads last.

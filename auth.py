@@ -3,43 +3,64 @@
 Only the Google sign-in cookies are kept (the full youtube.com jar is too big for a request header).
 Stored in ~/.config/wave/auth.json (0600) plus a Netscape cookies.txt for yt-dlp.
 """
-import configparser, glob, json, os, shutil, sqlite3, subprocess, tempfile, time
+import configparser, glob, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
 
-CONF = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'wave')
+IS_WIN = sys.platform == 'win32'
+CONF = (os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'wave') if IS_WIN
+        else os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'wave'))
 AUTH = os.path.join(CONF, 'auth.json')
 JAR = os.path.join(CONF, 'cookies.txt')
 ORIGIN = 'https://music.youtube.com'
-UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'
+UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0' if IS_WIN
+      else 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0')
 KEEP = {'SID', 'HSID', 'SSID', 'APISID', 'SAPISID', 'SIDCC', 'LOGIN_INFO', 'PREF', 'VISITOR_INFO1_LIVE',
         'VISITOR_PRIVACY_METADATA', 'YSC', '__Secure-1PSID', '__Secure-3PSID', '__Secure-1PAPISID',
         '__Secure-3PAPISID', '__Secure-1PSIDTS', '__Secure-3PSIDTS', '__Secure-1PSIDCC', '__Secure-3PSIDCC'}
 
-FIREFOX_ROOTS = [
-    ('LibreWolf', '~/.librewolf'),
-    ('LibreWolf', '~/.config/librewolf/librewolf'),
-    ('LibreWolf', '~/.var/app/io.gitlab.librewolf-community/.librewolf'),
-    ('LibreWolf', '~/.var/app/io.gitlab.librewolf-community/.config/librewolf/librewolf'),
-    ('Firefox', '~/.mozilla/firefox'),
-    ('Firefox', '~/.config/mozilla/firefox'),
-    ('Firefox', '~/.var/app/org.mozilla.firefox/.mozilla/firefox'),
-    ('Firefox', '~/.var/app/org.mozilla.firefox/.config/mozilla/firefox'),
-    ('Floorp', '~/.floorp'),
-    ('Floorp', '~/.config/floorp'),
-    ('Zen', '~/.zen'),
-    ('Zen', '~/.config/zen'),
-    ('Zen', '~/.var/app/app.zen_browser.zen/.zen'),
-    ('Waterfox', '~/.waterfox'),
-    ('Waterfox', '~/.config/waterfox'),
-]
-
-CHROMIUM_ROOTS = [
-    ('Chromium', 'chromium', '~/.config/chromium'),
-    ('Chrome', 'chrome', '~/.config/google-chrome'),
-    ('Brave', 'brave', '~/.config/BraveSoftware/Brave-Browser'),
-    ('Vivaldi', 'vivaldi', '~/.config/vivaldi'),
-    ('Edge', 'edge', '~/.config/microsoft-edge'),
-    ('Opera', 'opera', '~/.config/opera'),
-]
+if IS_WIN:
+    _APPDATA = os.environ.get('APPDATA') or os.path.expanduser('~')
+    _LOCAL = os.environ.get('LOCALAPPDATA') or _APPDATA
+    FIREFOX_ROOTS = [
+        ('LibreWolf', os.path.join(_APPDATA, 'LibreWolf')),
+        ('Firefox', os.path.join(_APPDATA, 'Mozilla', 'Firefox')),
+        ('Floorp', os.path.join(_APPDATA, 'Floorp')),
+        ('Zen', os.path.join(_APPDATA, 'zen')),
+        ('Waterfox', os.path.join(_APPDATA, 'Waterfox')),
+    ]
+    CHROMIUM_ROOTS = [
+        ('Chrome', 'chrome', os.path.join(_LOCAL, 'Google', 'Chrome', 'User Data')),
+        ('Edge', 'edge', os.path.join(_LOCAL, 'Microsoft', 'Edge', 'User Data')),
+        ('Brave', 'brave', os.path.join(_LOCAL, 'BraveSoftware', 'Brave-Browser', 'User Data')),
+        ('Vivaldi', 'vivaldi', os.path.join(_LOCAL, 'Vivaldi', 'User Data')),
+        ('Chromium', 'chromium', os.path.join(_LOCAL, 'Chromium', 'User Data')),
+        ('Opera', 'opera', os.path.join(_APPDATA, 'Opera Software', 'Opera Stable')),
+    ]
+else:
+    FIREFOX_ROOTS = [
+        ('LibreWolf', '~/.librewolf'),
+        ('LibreWolf', '~/.config/librewolf/librewolf'),
+        ('LibreWolf', '~/.var/app/io.gitlab.librewolf-community/.librewolf'),
+        ('LibreWolf', '~/.var/app/io.gitlab.librewolf-community/.config/librewolf/librewolf'),
+        ('Firefox', '~/.mozilla/firefox'),
+        ('Firefox', '~/.config/mozilla/firefox'),
+        ('Firefox', '~/.var/app/org.mozilla.firefox/.mozilla/firefox'),
+        ('Firefox', '~/.var/app/org.mozilla.firefox/.config/mozilla/firefox'),
+        ('Floorp', '~/.floorp'),
+        ('Floorp', '~/.config/floorp'),
+        ('Zen', '~/.zen'),
+        ('Zen', '~/.config/zen'),
+        ('Zen', '~/.var/app/app.zen_browser.zen/.zen'),
+        ('Waterfox', '~/.waterfox'),
+        ('Waterfox', '~/.config/waterfox'),
+    ]
+    CHROMIUM_ROOTS = [
+        ('Chromium', 'chromium', '~/.config/chromium'),
+        ('Chrome', 'chrome', '~/.config/google-chrome'),
+        ('Brave', 'brave', '~/.config/BraveSoftware/Brave-Browser'),
+        ('Vivaldi', 'vivaldi', '~/.config/vivaldi'),
+        ('Edge', 'edge', '~/.config/microsoft-edge'),
+        ('Opera', 'opera', '~/.config/opera'),
+    ]
 
 _DESKTOP_NAMES = [
     ('librewolf', 'LibreWolf'),
@@ -60,6 +81,21 @@ _DESKTOP_NAMES = [
 
 def default_browser():
     """Return {'desktop': str, 'name': str} for the system's default web browser, if known."""
+    if IS_WIN:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice') as k:
+                prog_id, _ = winreg.QueryValueEx(k, 'ProgId')
+            low = str(prog_id or '').lower()
+            for key, label in _DESKTOP_NAMES:
+                if key in low:
+                    return {'desktop': prog_id, 'name': label}
+            if prog_id:
+                return {'desktop': prog_id, 'name': prog_id}
+        except Exception:
+            pass
+        return None
     desktop = ''
     for cmd in (['xdg-settings', 'get', 'default-web-browser'],
                 ['xdg-mime', 'query', 'default', 'x-scheme-handler/https']):
@@ -292,8 +328,11 @@ def save(ck, source, account=None, authuser='0', page_id=None):
             'time': int(time.time())}
     os.makedirs(CONF, exist_ok=True)
     for path, text in ((AUTH, json.dumps(data, indent=1)), (JAR, jar(ck))):
-        fd = os.open(path + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as f: f.write(text)
+        if IS_WIN:
+            with open(path + '.tmp', 'w', encoding='utf-8') as f: f.write(text)
+        else:
+            fd = os.open(path + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f: f.write(text)
         os.replace(path + '.tmp', path)
     return data
 
@@ -306,7 +345,7 @@ def jar(ck):
 
 def load():
     try:
-        with open(AUTH) as f: return json.load(f)
+        with open(AUTH, encoding='utf-8') as f: return json.load(f)
     except Exception:
         return None
 

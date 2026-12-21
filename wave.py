@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
 """wave: a small YouTube music client. mpv plays audio, a WebKitGTK window draws the UI."""
-import json, os, urllib.error, random, re, shutil, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+import glob, json, os, urllib.error, random, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+IS_WIN = sys.platform == 'win32'
+SUBPROC_FLAGS = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+
 HERE = os.path.dirname(os.path.realpath(__file__))
-CONF = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'wave')
-RUN = os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/tmp'), 'wave')
+if IS_WIN:
+    CONF = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'wave')
+    _CACHE_BASE = os.path.join(os.environ.get('LOCALAPPDATA') or CONF, 'wave', 'cache')
+    RUN = os.path.join(tempfile.gettempdir(), 'wave')
+else:
+    CONF = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'wave')
+    _CACHE_BASE = os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'wave')
+    RUN = os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/tmp'), 'wave')
 os.makedirs(CONF, exist_ok=True); os.makedirs(RUN, exist_ok=True)
 LIB = os.path.join(CONF, 'library.json')
 SETTINGS = os.path.join(CONF, 'settings.json')
@@ -15,16 +24,150 @@ LYR_PREFS = os.path.join(CONF, 'lyrics_prefs.json')
 MIX_PREFS = os.path.join(CONF, 'mixer_prefs.json')
 STATS = os.path.join(CONF, 'stats.json')
 USERCSS = os.path.join(CONF, 'user.css')
-YTDLP = next((p for p in (os.path.expanduser('~/.local/bin/yt-dlp'), shutil.which('yt-dlp')) if p and os.path.isfile(p)), 'yt-dlp')
-FFMPEG = shutil.which('ffmpeg') or 'ffmpeg'
-FFPROBE = shutil.which('ffprobe') or 'ffprobe'
-NODE = shutil.which('node') or (os.path.expanduser('~/.local/bin/node') if os.path.exists(os.path.expanduser('~/.local/bin/node')) else None)
+
+def _find_bin(name, fallback=None):
+    exe = f'{name}.exe' if IS_WIN else name
+    cands = [
+        os.path.join(HERE, 'bin', exe),
+        os.path.join(os.path.dirname(sys.executable), exe),
+    ]
+    if not IS_WIN:
+        cands.append(os.path.expanduser(f'~/.local/bin/{name}'))
+    else:
+        local = os.environ.get('LOCALAPPDATA') or ''
+        if local:
+            cands.append(os.path.join(local, 'Microsoft', 'WinGet', 'Links', exe))
+            cands.append(os.path.join(local, 'wave', 'bin', exe))
+        if name == 'mpv':
+            cands += [
+                r'C:\Program Files\MPV Player\mpv.exe',
+                r'C:\Program Files (x86)\MPV Player\mpv.exe',
+                r'C:\Program Files\mpv\mpv.exe',
+                os.path.join(local, 'Programs', 'MPV Player', 'mpv.exe') if local else '',
+                os.path.join(local, 'Programs', 'mpv', 'mpv.exe') if local else '',
+                r'C:\mpv\mpv.exe',
+            ]
+        elif name in ('ffmpeg', 'ffprobe'):
+            cands += [
+                rf'C:\Program Files\ffmpeg\bin\{exe}',
+                rf'C:\ffmpeg\bin\{exe}',
+            ]
+        elif name == 'deno':
+            cands.append(os.path.expanduser('~/.deno/bin/deno.exe'))
+            if local:
+                cands.append(os.path.join(local, 'Programs', 'deno', 'deno.exe'))
+        elif name == 'node':
+            cands.append(r'C:\Program Files\nodejs\node.exe')
+        elif name == 'git':
+            cands.append(r'C:\Program Files\Git\cmd\git.exe')
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    w = shutil.which(name)
+    if w:
+        return w
+    if IS_WIN:
+        local = os.environ.get('LOCALAPPDATA') or ''
+        if local:
+            for m in glob.glob(os.path.join(local, 'Microsoft', 'WinGet', 'Packages', '*', '**', exe), recursive=True):
+                if os.path.isfile(m):
+                    return m
+    return fallback
+
+MPV = _find_bin('mpv', 'mpv')
+YTDLP = _find_bin('yt-dlp', 'yt-dlp')
+FFMPEG = _find_bin('ffmpeg', 'ffmpeg')
+FFPROBE = _find_bin('ffprobe', 'ffprobe')
+DENO = _find_bin('deno', None)
+NODE = _find_bin('node', None)
 # signed-in requests make YouTube send a JS challenge; yt-dlp needs a JS runtime to solve it
-JSRT = ['--js-runtimes', f'node:{NODE}'] if NODE else []
-IMGCACHE = os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'wave', 'img')
-WHISPERCACHE = os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'wave', 'whisper')
+_JS_PAIR = ('deno', DENO) if DENO else (('node', NODE) if NODE else None)
+JSRT = ['--js-runtimes', f'{_JS_PAIR[0]}:{_JS_PAIR[1]}'] if _JS_PAIR else []
+IMGCACHE = os.path.join(_CACHE_BASE, 'img')
+WHISPERCACHE = os.path.join(_CACHE_BASE, 'whisper')
 os.makedirs(IMGCACHE, exist_ok=True)
 os.makedirs(WHISPERCACHE, exist_ok=True)
+
+def _mpv_path(p):
+    return p.replace('\\', '/') if (IS_WIN and p) else p
+
+def open_path(target):
+    if IS_WIN:
+        try:
+            os.startfile(target)
+            return True
+        except Exception:
+            return False
+    env = {k: v for k, v in os.environ.items() if k not in ('APPDIR', 'APPIMAGE', 'ARGV0', 'OWD')}
+    if shutil.which('xdg-open'):
+        subprocess.Popen(['xdg-open', target], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    return False
+
+_WIN_JOB = None
+def _win_job_attach(proc):
+    if not IS_WIN:
+        return
+    global _WIN_JOB
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        if _WIN_JOB is None:
+            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            job = k32.CreateJobObjectW(None, None)
+            if job:
+                class _IO_COUNTERS(ctypes.Structure):
+                    _fields_ = [(n, ctypes.c_uint64) for n in ('r', 'w', 'o', 'rt', 'wt', 'ot')]
+                class _BASIC(ctypes.Structure):
+                    _fields_ = [
+                        ('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                        ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                        ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                        ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD),
+                        ('SchedulingClass', wintypes.DWORD),
+                    ]
+                class _EXT(ctypes.Structure):
+                    _fields_ = [
+                        ('BasicLimitInformation', _BASIC), ('IoInfo', _IO_COUNTERS),
+                        ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                        ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t),
+                    ]
+                info = _EXT()
+                info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+                k32.SetInformationJobObject.restype = wintypes.BOOL
+                k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+                _WIN_JOB = job
+        if _WIN_JOB:
+            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            k32.AssignProcessToJobObject.restype = wintypes.BOOL
+            k32.AssignProcessToJobObject(_WIN_JOB, int(proc._handle))
+    except Exception:
+        pass
+
+def _run(args, **kw):
+    if kw.get('text'):
+        kw.setdefault('encoding', 'utf-8')
+        kw.setdefault('errors', 'replace')
+    if IS_WIN:
+        kw['creationflags'] = kw.get('creationflags', 0) | SUBPROC_FLAGS
+    return subprocess.run(args, **kw)
+
+def _popen(args, die=False, **kw):
+    if kw.get('text'):
+        kw.setdefault('encoding', 'utf-8')
+        kw.setdefault('errors', 'replace')
+    if IS_WIN:
+        kw['creationflags'] = kw.get('creationflags', 0) | SUBPROC_FLAGS
+    elif die:
+        kw['preexec_fn'] = die_with_parent
+    p = subprocess.Popen(args, **kw)
+    if IS_WIN and die:
+        _win_job_attach(p)
+    return p
 
 DEFAULTS = {
     'moonglass': False,
@@ -37,16 +180,17 @@ DEFAULTS = {
     'discord': True, 'discord_id': '1520100510877749358', 'libcollapsed': False, 'sort': 'recents', 'libhide': [],
     'download_dir': '~/Music/wave',
     'whisper_model': 'medium.en', 'whisper_lang': '', 'whisper_compute': 'int8',
+    'auto_update': True,
 }
 
 def load(path, default):
     try:
-        with open(path) as f: return json.load(f)
+        with open(path, encoding='utf-8') as f: return json.load(f)
     except Exception: return default
 
 def save(path, data):
     tmp = f'{path}.{threading.get_ident()}.tmp'
-    with open(tmp, 'w') as f: json.dump(data, f, ensure_ascii=False, indent=1)
+    with open(tmp, 'w', encoding='utf-8') as f: json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
 
 saved_settings = load(SETTINGS, {})
@@ -230,7 +374,7 @@ def resolve_link(url):
     m = re.search(r'(?:v=|youtu\.be/|shorts/)([\w-]{11})', url)
     if m and 'list=PL' not in url and 'list=OL' not in url:
         url = 'https://www.youtube.com/watch?v=' + m.group(1)
-    p = subprocess.run([YTDLP, '--flat-playlist', '-J', '--no-warnings', url], capture_output=True, text=True, timeout=60)
+    p = _run([YTDLP, '--flat-playlist', '-J', '--no-warnings', url], capture_output=True, text=True, timeout=60)
     d = json.loads(p.stdout)
     entries = d.get('entries') or [d]
     tracks = []
@@ -247,15 +391,104 @@ def resolve_link(url):
 
 # ---------------------------------------------------------------- player
 def die_with_parent():
+    if IS_WIN:
+        return
     try:
         import ctypes, signal
         ctypes.CDLL('libc.so.6').prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
     except Exception:
         pass
 
+class _WinOverlappedPipe:
+    """Duplex Windows named pipe client using overlapped I/O so reader and writer threads never deadlock."""
+    def __init__(self, path):
+        import ctypes
+        from ctypes import wintypes
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        self._k32 = k32
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.CreateEventW.restype = wintypes.HANDLE
+        k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        k32.ReadFile.restype = wintypes.BOOL
+        k32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        k32.WriteFile.restype = wintypes.BOOL
+        k32.GetOverlappedResult.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+        k32.GetOverlappedResult.restype = wintypes.BOOL
+        k32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        k32.CancelIoEx.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        self._INVALID = wintypes.HANDLE(-1).value
+        h = k32.CreateFileW(path, 0xC0000000, 0, None, 3, 0x40000000, None)  # READ|WRITE, OPEN_EXISTING, FILE_FLAG_OVERLAPPED
+        if h == self._INVALID:
+            raise OSError(ctypes.get_last_error(), f'Cannot open pipe {path}')
+        self.h = h
+        self.r_ev = k32.CreateEventW(None, True, False, None)
+        self.w_ev = k32.CreateEventW(None, True, False, None)
+
+        class _OV(ctypes.Structure):
+            _fields_ = [
+                ('Internal', ctypes.c_size_t), ('InternalHigh', ctypes.c_size_t),
+                ('Offset', wintypes.DWORD), ('OffsetHigh', wintypes.DWORD), ('hEvent', wintypes.HANDLE),
+            ]
+        self._OV = _OV
+
+    def sendall(self, data):
+        if not self.h:
+            raise OSError('pipe closed')
+        ctypes, wintypes = self._ctypes, self._wintypes
+        mv = memoryview(data)
+        off = 0
+        while off < len(mv):
+            buf = (ctypes.c_char * (len(mv) - off)).from_buffer_copy(mv[off:])
+            ov = self._OV(hEvent=self.w_ev)
+            n = wintypes.DWORD(0)
+            ok = self._k32.WriteFile(self.h, buf, len(buf), ctypes.byref(n), ctypes.byref(ov))
+            if not ok:
+                err = ctypes.get_last_error()
+                if err != 997:  # ERROR_IO_PENDING
+                    raise OSError(err, 'pipe write failed')
+                if not self._k32.GetOverlappedResult(self.h, ctypes.byref(ov), ctypes.byref(n), True):
+                    raise OSError(ctypes.get_last_error(), 'pipe write wait failed')
+            off += n.value
+
+    def recv(self, size):
+        if not self.h:
+            return b''
+        ctypes, wintypes = self._ctypes, self._wintypes
+        buf = ctypes.create_string_buffer(size)
+        ov = self._OV(hEvent=self.r_ev)
+        n = wintypes.DWORD(0)
+        ok = self._k32.ReadFile(self.h, buf, size, ctypes.byref(n), ctypes.byref(ov))
+        if not ok:
+            err = ctypes.get_last_error()
+            if err != 997:
+                raise OSError(err, 'pipe read failed')
+            if not self._k32.GetOverlappedResult(self.h, ctypes.byref(ov), ctypes.byref(n), True):
+                raise OSError(ctypes.get_last_error(), 'pipe read wait failed')
+        return buf.raw[:n.value]
+
+    def close(self):
+        h = self.h
+        self.h = None
+        if h and h != self._INVALID:
+            try: self._k32.CancelIoEx(h, None)
+            except Exception: pass
+            try: self._k32.CloseHandle(h)
+            except Exception: pass
+        for ev in (self.r_ev, self.w_ev):
+            if ev:
+                try: self._k32.CloseHandle(ev)
+                except Exception: pass
+        self.r_ev = self.w_ev = None
+
 class Player:
     def __init__(self):
-        self.sock_path = os.path.join(RUN, f'mpv-{os.getpid()}.sock')
+        self.sock_path = rf'\\.\pipe\wave-mpv-{os.getpid()}' if IS_WIN else os.path.join(RUN, f'mpv-{os.getpid()}.sock')
         self.queue, self.index = [], -1
         self.source = None       # {name, kind, id} the queue was started from
         self.order = []          # play order (indices into queue) when shuffled
@@ -298,21 +531,35 @@ class Player:
 
     # -- mpv process / ipc
     def _start_mpv(self):
-        try: os.unlink(self.sock_path)
-        except FileNotFoundError: pass
-        args = ['mpv', '--idle=yes', '--no-video', '--no-terminal', '--no-config',
+        if not IS_WIN:
+            try: os.unlink(self.sock_path)
+            except FileNotFoundError: pass
+        args = [MPV, '--idle=yes', '--no-video', '--no-terminal', '--no-config',
                 f'--input-ipc-server={self.sock_path}', '--ytdl-format=bestaudio/best',
-                f'--script-opts=ytdl_hook-ytdl_path={YTDLP}', f'--volume={settings["volume"]}',
+                f'--script-opts=ytdl_hook-ytdl_path={_mpv_path(YTDLP)}', f'--volume={settings["volume"]}',
                 '--cache=yes', '--demuxer-max-bytes=8MiB', '--demuxer-max-back-bytes=2MiB', '--audio-display=no', '--gapless-audio=weak']
         self.fails = 0
         ro = self._raw_opts(self._cookies())
         if ro: args.append(f'--ytdl-raw-options={ro}')
-        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     preexec_fn=die_with_parent)
-        for _ in range(100):
-            if os.path.exists(self.sock_path): break
-            time.sleep(0.05)
-        self.sock = socket.socket(socket.AF_UNIX); self.sock.connect(self.sock_path)
+        self.proc = _popen(args, die=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if IS_WIN:
+            last_err = None
+            for _ in range(120):
+                if self.proc.poll() is not None:
+                    raise RuntimeError(f'mpv exited early (code {self.proc.returncode}). Is mpv installed?')
+                try:
+                    self.sock = _WinOverlappedPipe(self.sock_path)
+                    break
+                except OSError as e:
+                    last_err = e
+                    time.sleep(0.05)
+            else:
+                raise RuntimeError(f'Could not connect to mpv IPC pipe ({last_err})')
+        else:
+            for _ in range(100):
+                if os.path.exists(self.sock_path): break
+                time.sleep(0.05)
+            self.sock = socket.socket(socket.AF_UNIX); self.sock.connect(self.sock_path)
         self.wlock = threading.Lock()
         threading.Thread(target=self._reader, daemon=True).start()
         for i, p in enumerate(('time-pos', 'duration', 'pause', 'volume')):
@@ -321,8 +568,8 @@ class Player:
     @staticmethod
     def _raw_opts(ck):
         o = []
-        if ck: o.append(f'cookies={ck}')
-        if NODE: o.append(f'js-runtimes=node:{NODE}')
+        if ck: o.append(f'cookies={_mpv_path(ck)}')
+        if _JS_PAIR: o.append(f'js-runtimes={_JS_PAIR[0]}:{_mpv_path(_JS_PAIR[1])}')
         return ','.join(o)
 
     def _cookies(self):
@@ -396,6 +643,17 @@ class Player:
                         with self.lock:
                             if self.current() is t: self._load(t, direct=False)
                     threading.Thread(target=again, daemon=True).start()
+                elif t and self.fails == 1 and settings.get('auto_update', True) and not _upd_state.get('healed'):
+                    # stream failed twice: try auto-updating yt-dlp once and retry
+                    self.fails += 1
+                    _upd_state['healed'] = True
+                    def heal_and_retry(t=t):
+                        updated = run_update_check(heal_ytdlp=True)
+                        with self.lock:
+                            if self.current() is t:
+                                if updated: self._load(t, direct=False)
+                                else: self.next(auto=True)
+                    threading.Thread(target=heal_and_retry, daemon=True).start()
                 else:
                     self.fails += 1
                     self.loading = False
@@ -628,7 +886,7 @@ class Player:
             ck = os.path.join(RUN, 'cookies.txt')
             if os.path.isfile(ck): args += ['--cookies', ck]
             try:
-                p = subprocess.run(args + ['https://www.youtube.com/watch?v=' + vid], capture_output=True, text=True, timeout=40)
+                p = _run(args + ['https://www.youtube.com/watch?v=' + vid], capture_output=True, text=True, timeout=40)
                 url = p.stdout.strip().splitlines()[0] if p.returncode == 0 and p.stdout.strip() else None
                 if url: self.urls[vid] = (url, time.time())
             except Exception:
@@ -697,6 +955,13 @@ class Player:
             try: fn(st, True)
             except Exception: pass
 
+    def emit_upd(self, ev):
+        st = self.state(light=True)
+        st['upd_ev'] = ev
+        for fn in list(self.listeners):
+            try: fn(st, True)
+            except Exception: pass
+
     def quit(self):
         try: whisper_client.stop()
         except Exception: pass
@@ -706,10 +971,13 @@ class Player:
         except Exception: pass
         try: self.cmd('quit')
         except Exception: pass
+        try: self.sock.close()
+        except Exception: pass
         try: self.proc.wait(2)
         except Exception: self.proc.kill()
-        try: os.unlink(self.sock_path)
-        except OSError: pass
+        if not IS_WIN:
+            try: os.unlink(self.sock_path)
+            except OSError: pass
 
 def add_history(t):
     with lib_lock:
@@ -1001,8 +1269,8 @@ def local_lyrics(vid, title='', artist=''):
         except OSError:
             pass
     try:
-        r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format_tags=lyrics', '-of', 'json', p],
-                           capture_output=True, text=True, timeout=5)
+        r = _run([FFPROBE, '-v', 'error', '-show_entries', 'format_tags=lyrics', '-of', 'json', p],
+                 capture_output=True, text=True, timeout=5)
         if r.returncode == 0:
             tags = (json.loads(r.stdout).get('format') or {}).get('tags') or {}
             txt = tags.get('lyrics') or tags.get('LYRICS') or ''
@@ -1053,7 +1321,7 @@ def start_download(track, force=False):
                 if os.path.isfile(ck): args += ['--cookies', ck]
                 args.append('https://www.youtube.com/watch?v=' + vid)
 
-                proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                proc = _popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 last_pct = -1
                 for line in proc.stdout:
                     m = re.search(r'(\d+(?:\.\d+)?)%', line)
@@ -1074,7 +1342,7 @@ def start_download(track, force=False):
                     fp = os.path.join(tmp_dir, fn)
                     if fn.endswith('.info.json'):
                         try:
-                            with open(fp) as f: info = json.load(f)
+                            with open(fp, encoding='utf-8') as f: info = json.load(f)
                         except Exception: pass
                     elif fn.startswith('audio.') and not fn.endswith('.part'):
                         audio_in = fp
@@ -1142,9 +1410,9 @@ def start_download(track, force=False):
                     return cmd
 
                 has_cover = bool(cover_path and os.path.isfile(cover_path))
-                r = subprocess.run(build_ff(has_cover), capture_output=True, text=True, timeout=120)
+                r = _run(build_ff(has_cover), capture_output=True, text=True, timeout=120)
                 if r.returncode != 0 and has_cover:
-                    r = subprocess.run(build_ff(False), capture_output=True, text=True, timeout=120)
+                    r = _run(build_ff(False), capture_output=True, text=True, timeout=120)
                 if r.returncode != 0:
                     raise RuntimeError((r.stderr.strip().splitlines() or ['ffmpeg failed'])[-1][:140])
 
@@ -1253,10 +1521,10 @@ class WhisperClient:
         env_py = os.environ.get('WAVE_WHISPER_PYTHON')
         if env_py:
             cands.append(os.path.expanduser(env_py))
-        riff_venv = os.path.expanduser(os.environ.get('RIFF_WHISPER_VENV', '~/.local/share/whisper-venv'))
-        cands.append(os.path.join(riff_venv, 'bin', 'python'))
+        riff_venv = os.path.expanduser(os.environ.get('RIFF_WHISPER_VENV', os.path.join(CONF, 'whisper-venv') if IS_WIN else '~/.local/share/whisper-venv'))
+        cands.append(os.path.join(riff_venv, 'Scripts' if IS_WIN else 'bin', 'python.exe' if IS_WIN else 'python'))
         cands.append(sys.executable)
-        sys_py = shutil.which('python3')
+        sys_py = shutil.which('python' if IS_WIN else 'python3')
         if sys_py:
             cands.append(sys_py)
         seen = set()
@@ -1265,11 +1533,11 @@ class WhisperClient:
             if not py:
                 continue
             rp = os.path.abspath(py)
-            if rp in seen or not os.path.isfile(py) or not os.access(py, os.X_OK):
+            if rp in seen or not os.path.isfile(py) or (not IS_WIN and not os.access(py, os.X_OK)):
                 continue
             seen.add(rp)
             try:
-                r = subprocess.run([py, '-c', 'import faster_whisper, numpy'], capture_output=True, timeout=6)
+                r = _run([py, '-c', 'import faster_whisper, numpy'], capture_output=True, timeout=6)
                 if r.returncode == 0:
                     found = py
                     break
@@ -1301,10 +1569,10 @@ class WhisperClient:
         env = dict(os.environ)
         env['WAVE_FFMPEG'] = FFMPEG
         worker = os.path.join(HERE, 'whisper_worker.py')
-        proc = subprocess.Popen(
-            [py, '-u', worker],
+        proc = _popen(
+            [py, '-u', worker], die=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr,
-            text=True, bufsize=1, env=env, preexec_fn=die_with_parent,
+            text=True, bufsize=1, env=env,
         )
         line = proc.stdout.readline()
         if not line:
@@ -1426,7 +1694,7 @@ def _acquire_audio_for_whisper(vid, track, tmp_dir, is_cancelled, on_dl_proc=Non
     if os.path.isfile(ck):
         args += ['--cookies', ck]
     args.append('https://www.youtube.com/watch?v=' + vid)
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, preexec_fn=die_with_parent)
+    proc = _popen(args, die=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if on_dl_proc:
         on_dl_proc(proc)
     _, stderr = proc.communicate()
@@ -1788,14 +2056,14 @@ def export_mix_song(track, mix, new_title='', add_liked=False):
                         '--write-info-json', '-o', out_tpl] + JSRT
                 ck = os.path.join(RUN, 'cookies.txt')
                 if os.path.isfile(ck): args += ['--cookies', ck]
-                p_dl = subprocess.run(args + ['https://www.youtube.com/watch?v=' + vid], capture_output=True, text=True, timeout=180)
+                p_dl = _run(args + ['https://www.youtube.com/watch?v=' + vid], capture_output=True, text=True, timeout=180)
                 if p_dl.returncode != 0:
                     raise RuntimeError((p_dl.stderr.strip().splitlines() or ['Download failed'])[-1][:140])
                 for fn in os.listdir(tmp_dir):
                     fp = os.path.join(tmp_dir, fn)
                     if fn.endswith('.info.json'):
                         try:
-                            with open(fp) as f: info = json.load(f)
+                            with open(fp, encoding='utf-8') as f: info = json.load(f)
                         except Exception: pass
                     elif fn.startswith('src.') and not fn.endswith('.part'):
                         src_audio = fp
@@ -1805,9 +2073,9 @@ def export_mix_song(track, mix, new_title='', add_liked=False):
             # 2. Probe sample rate & duration
             sr, src_dur = 44100, float(track.get('dur') or info.get('duration') or 0)
             try:
-                pr = subprocess.run([FFPROBE, '-v', 'error', '-select_streams', 'a:0',
-                                     '-show_entries', 'stream=sample_rate:format=duration', '-of', 'json', src_audio],
-                                    capture_output=True, text=True, timeout=10)
+                pr = _run([FFPROBE, '-v', 'error', '-select_streams', 'a:0',
+                           '-show_entries', 'stream=sample_rate:format=duration', '-of', 'json', src_audio],
+                          capture_output=True, text=True, timeout=10)
                 if pr.returncode == 0:
                     pd = json.loads(pr.stdout)
                     sr_v = (pd.get('streams') or [{}])[0].get('sample_rate')
@@ -1857,9 +2125,9 @@ def export_mix_song(track, mix, new_title='', add_liked=False):
                 return cmd
 
             has_cover = bool(cover_path and os.path.isfile(cover_path))
-            r = subprocess.run(build_cmd(has_cover), capture_output=True, text=True, timeout=300)
+            r = _run(build_cmd(has_cover), capture_output=True, text=True, timeout=300)
             if r.returncode != 0 and has_cover:
-                r = subprocess.run(build_cmd(False), capture_output=True, text=True, timeout=300)
+                r = _run(build_cmd(False), capture_output=True, text=True, timeout=300)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr.strip().splitlines() or ['ffmpeg mix failed'])[-1][:140])
 
@@ -2047,10 +2315,192 @@ def build_stats(rng='all'):
         'top_tracks': top_tracks, 'top_artists': top_artists, 'top_albums': top_albums,
     }
 
+# ---------------------------------------------------------------- auto-update (wave + yt-dlp + ytmusicapi)
+UPD_STATE_FILE = os.path.join(_CACHE_BASE, 'update_state.json')
+_upd_lock = threading.Lock()
+_upd_state = {
+    'checking': False, 'app_updated': False, 'app_commit': '', 'app_msg': '',
+    'ytdlp_updated': False, 'ytdlp_ver': '', 'dirty': False, 'healed': False,
+    'last_check': 0, 'error': None,
+}
+
+def _in_venv():
+    return sys.prefix != getattr(sys, 'base_prefix', sys.prefix)
+
+def _git_bin():
+    return _find_bin('git', None)
+
+def _current_commit():
+    git = _git_bin()
+    if not git or not os.path.isdir(os.path.join(HERE, '.git')):
+        return ''
+    try:
+        r = _run([git, '-C', HERE, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ''
+    except Exception:
+        return ''
+
+def _ytdlp_version():
+    try:
+        r = _run([YTDLP, '--version'], capture_output=True, text=True, timeout=6)
+        return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ''
+    except Exception:
+        return ''
+
+def update_status():
+    if not _upd_state['app_commit']:
+        _upd_state['app_commit'] = _current_commit()
+    if not _upd_state['ytdlp_ver']:
+        _upd_state['ytdlp_ver'] = _ytdlp_version()
+    return dict(_upd_state)
+
+def run_update_check(manual=False, heal_ytdlp=False):
+    """Silently check & apply yt-dlp/ytmusicapi upgrades and clean fast-forward git updates."""
+    if not _upd_lock.acquire(blocking=False):
+        return False
+    changed_any = False
+    try:
+        _upd_state.update(checking=True, error=None)
+        persisted = load(UPD_STATE_FILE, {})
+        now = time.time()
+        last_pip = float(persisted.get('last_pip') or 0)
+        last_app = float(persisted.get('last_app') or 0)
+
+        # 1. Upgrade yt-dlp + ytmusicapi (at most once per 24h unless manual/heal)
+        if manual or heal_ytdlp or now - last_pip >= 86400:
+            before_ver = _ytdlp_version()
+            venv_dir = os.path.dirname(os.path.abspath(sys.executable))
+            ytdlp_abs = os.path.abspath(YTDLP) if os.path.isfile(YTDLP) else ''
+            ytdlp_in_venv = bool(ytdlp_abs and ytdlp_abs.startswith(venv_dir))
+            ok_any = False
+            if _in_venv():
+                pkgs = ['ytmusicapi']
+                if IS_WIN or ytdlp_in_venv:
+                    pkgs.insert(0, 'yt-dlp')
+                try:
+                    r = _run([sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--upgrade'] + pkgs,
+                             capture_output=True, text=True, timeout=90)
+                    if r.returncode == 0:
+                        ok_any = True
+                    elif manual:
+                        _upd_state['error'] = (r.stderr or 'pip upgrade failed').strip().splitlines()[-1][:140]
+                except Exception as e:
+                    if manual:
+                        _upd_state['error'] = str(e)[:140]
+            # On Linux, if yt-dlp is a user-writable standalone binary (e.g. ~/.local/bin/yt-dlp), self-update it with -U
+            if not IS_WIN and ytdlp_abs and not ytdlp_in_venv and os.access(ytdlp_abs, os.W_OK):
+                try:
+                    r = _run([YTDLP, '-U'], capture_output=True, text=True, timeout=90)
+                    if r.returncode == 0:
+                        ok_any = True
+                except Exception:
+                    pass
+            if ok_any:
+                persisted['last_pip'] = now
+                after_ver = _ytdlp_version()
+                _upd_state['ytdlp_ver'] = after_ver or before_ver
+                if before_ver and after_ver and after_ver != before_ver:
+                    _upd_state['ytdlp_updated'] = True
+                    changed_any = True
+                    if globals().get('player'):
+                        player.urls.clear()
+
+        # 2. Fast-forward wave repo from origin/main if clean (at most once per 6h unless manual)
+        git = _git_bin()
+        if not heal_ytdlp and git and os.path.isdir(os.path.join(HERE, '.git')) and (manual or now - last_app >= 21600):
+            try:
+                st_r = _run([git, '-C', HERE, 'status', '--porcelain', '-uno'], capture_output=True, text=True, timeout=8)
+                dirty = bool(st_r.returncode == 0 and st_r.stdout.strip())
+                _upd_state['dirty'] = dirty
+                if not dirty:
+                    br = _run([git, '-C', HERE, 'rev-parse', '--abbrev-ref', 'HEAD'], capture_output=True, text=True, timeout=5)
+                    branch = (br.stdout or '').strip()
+                    if br.returncode == 0 and branch and branch != 'HEAD':
+                        fr = _run([git, '-C', HERE, 'fetch', '--quiet', 'origin', branch], capture_output=True, text=True, timeout=25)
+                        if fr.returncode == 0:
+                            persisted['last_app'] = now
+                            cnt = _run([git, '-C', HERE, 'rev-list', '--count', f'HEAD..origin/{branch}'], capture_output=True, text=True, timeout=5)
+                            behind = int((cnt.stdout or '0').strip() or 0) if cnt.returncode == 0 else 0
+                            if behind > 0:
+                                old_head = _current_commit()
+                                pr = _run([git, '-C', HERE, 'pull', '--ff-only', '--quiet', 'origin', branch], capture_output=True, text=True, timeout=25)
+                                if pr.returncode == 0:
+                                    new_head = _current_commit()
+                                    log_r = _run([git, '-C', HERE, 'log', '-1', '--format=%s'], capture_output=True, text=True, timeout=5)
+                                    # Re-install requirements if they changed
+                                    if _in_venv() and old_head:
+                                        dr = _run([git, '-C', HERE, 'diff', '--name-only', f'{old_head}..HEAD'], capture_output=True, text=True, timeout=5)
+                                        changed_files = set((dr.stdout or '').splitlines())
+                                        req_args = []
+                                        if 'requirements.txt' in changed_files:
+                                            req_args += ['-r', os.path.join(HERE, 'requirements.txt')]
+                                        if IS_WIN and 'requirements-win.txt' in changed_files:
+                                            req_args += ['-r', os.path.join(HERE, 'requirements-win.txt')]
+                                        if req_args:
+                                            _run([sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check'] + req_args,
+                                                 capture_output=True, text=True, timeout=120)
+                                    _upd_state['app_updated'] = True
+                                    _upd_state['app_commit'] = new_head
+                                    _upd_state['app_msg'] = (log_r.stdout or '').strip()[:120]
+                                    changed_any = True
+                                elif manual:
+                                    _upd_state['error'] = (pr.stderr or 'git pull failed').strip().splitlines()[-1][:140]
+            except Exception as e:
+                if manual:
+                    _upd_state['error'] = str(e)[:140]
+
+        _upd_state['last_check'] = int(now)
+        try: save(UPD_STATE_FILE, persisted)
+        except Exception: pass
+    finally:
+        _upd_state['checking'] = False
+        _upd_lock.release()
+    if globals().get('player') and (manual or changed_any):
+        player.emit_upd(update_status())
+    return changed_any
+
+def _update_loop():
+    time.sleep(8)
+    while True:
+        if settings.get('auto_update', True):
+            try: run_update_check(manual=False)
+            except Exception as e: print('auto-update check failed:', e, file=sys.stderr)
+        time.sleep(6 * 3600)
+
+def restart_app():
+    """Launch a fresh instance of wave and quit the current one."""
+    try: os.unlink(os.path.join(RUN, 'port'))
+    except OSError: pass
+    exe = sys.executable
+    if IS_WIN:
+        pyw = os.path.join(os.path.dirname(exe), 'pythonw.exe')
+        if os.path.isfile(pyw) and '--dev' not in sys.argv and '--browser' not in sys.argv:
+            exe = pyw
+    args = [exe, os.path.join(HERE, 'wave.py'), '--new-instance'] + [a for a in sys.argv[1:] if a != '--new-instance']
+    def _go():
+        time.sleep(0.25)
+        try:
+            if IS_WIN:
+                subprocess.Popen(args, cwd=HERE, creationflags=0x00000008 | SUBPROC_FLAGS)  # DETACHED_PROCESS
+            else:
+                subprocess.Popen(args, cwd=HERE, start_new_session=True)
+        except Exception as e:
+            print('restart spawn failed:', e, file=sys.stderr)
+            return
+        if QUIT_APP: QUIT_APP()
+        else:
+            try: player.quit()
+            except Exception: pass
+            os._exit(0)
+    threading.Thread(target=_go, daemon=True).start()
+
 # ---------------------------------------------------------------- sign-in
-LOGIN_WINDOW = None   # set by the GTK front end
+LOGIN_WINDOW = None   # set by the desktop front end
 QUIT_APP = None
 PICK_FOLDER = None
+RAISE_WINDOW = None
+WINDOW_MODE = None
+DESKTOP_MODE = False
 
 SIGNIN_URL = (
     'https://accounts.google.com/ServiceLogin?service=youtube&continue='
@@ -2062,10 +2512,7 @@ _browser_login = {'token': 0, 'active': False, 'browser': None, 'error': None}
 _auth_seq = 0
 
 def open_external_url(url):
-    env = {k: v for k, v in os.environ.items() if k not in ('APPDIR', 'APPIMAGE', 'ARGV0', 'OWD')}
-    if shutil.which('xdg-open'):
-        subprocess.Popen(['xdg-open', url], env=env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if open_path(url):
         return True
     import webbrowser
     return bool(webbrowser.open(url))
@@ -2199,11 +2646,11 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, f.read(), 'image/png')
             return self.send(404, b'')
         if p == '/user.css':
-            css = open(USERCSS).read() if os.path.exists(USERCSS) else ''
+            css = open(USERCSS, encoding='utf-8').read() if os.path.exists(USERCSS) else ''
             return self.send(200, css, 'text/css')
         if p == '/api/init':
             with lib_lock: lib = json.loads(json.dumps(library))
-            return self.send(200, {'settings': settings, 'library': lib, 'player': player.state(), 'downloads': dl_all_status(), 'usercss': USERCSS, 'auth': auth_state()})
+            return self.send(200, {'settings': settings, 'library': lib, 'player': player.state(), 'downloads': dl_all_status(), 'usercss': USERCSS, 'auth': auth_state(), 'desktop': DESKTOP_MODE, 'platform': sys.platform, 'confDir': CONF})
         if p == '/api/search':
             text = q.get('q', '').strip()
             try:
@@ -2234,6 +2681,8 @@ class H(BaseHTTPRequestHandler):
             return self.events()
         if p == '/api/discord':
             return self.send(200, {'status': presence.status if presence else 'off'})
+        if p == '/api/update':
+            return self.send(200, update_status())
         if p == '/api/stats':
             return self.send(200, build_stats(q.get('range', 'all')))
         if p == '/api/auth':
@@ -2389,7 +2838,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': True, 'removed': removed})
             if op == 'open_dir':
                 d = download_dir()
-                subprocess.Popen(['xdg-open', d])
+                open_path(d)
                 return self.send(200, {'ok': True, 'dir': d})
             if op == 'pick_dir':
                 if not PICK_FOLDER:
@@ -2545,6 +2994,21 @@ class H(BaseHTTPRequestHandler):
                 t = a.get('track') or player.current()
                 return self.send(200, export_mix_song(t, a.get('mix') or player.mix, a.get('title', ''), bool(a.get('add_liked'))))
             return self.send(400, {'error': 'op'})
+        if p == '/api/update':
+            op = a.get('op', 'check')
+            if op == 'check':
+                threading.Thread(target=run_update_check, kwargs={'manual': True}, daemon=True).start()
+                return self.send(200, {'ok': True, **update_status()})
+            if op == 'restart':
+                restart_app()
+                return self.send(200, {'ok': True})
+            return self.send(400, {'error': 'op'})
+        if p == '/api/raise':
+            if RAISE_WINDOW: RAISE_WINDOW()
+            return self.send(200, {'ok': True})
+        if p == '/api/window':
+            if WINDOW_MODE: WINDOW_MODE(str(a.get('mode') or ''))
+            return self.send(200, {'ok': True})
         if p == '/api/quit':
             self.send(200, {'ok': True})
             if QUIT_APP: QUIT_APP()
@@ -2552,8 +3016,9 @@ class H(BaseHTTPRequestHandler):
             return
         if p == '/api/usercss':
             if not os.path.exists(USERCSS):
-                open(USERCSS, 'w').write('/* wave custom CSS: loaded after the built-in theme. Reopen wave or press Ctrl+R to apply. */\n')
-            subprocess.Popen(['xdg-open', USERCSS], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with open(USERCSS, 'w', encoding='utf-8') as f:
+                    f.write('/* wave custom CSS: loaded after the built-in theme. Reopen wave or press Ctrl+R to apply. */\n')
+            open_path(USERCSS)
             return self.send(200, {'ok': True})
         self.send(404, {'error': 'not found'})
 
@@ -2669,72 +3134,250 @@ def setup_discord():
         presence.set(discord_rpc.activity_for(t, player.pos, player.dur, (player.source or {}).get('name')))
     player.listeners.append(changed)
 
+def _hypr_client():
+    if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        return None
+    try:
+        r = subprocess.run(['hyprctl', 'clients', '-j'], capture_output=True, text=True, timeout=2)
+        if r.returncode != 0:
+            return None
+        for c in json.loads(r.stdout or '[]'):
+            if c.get('pid') == os.getpid():
+                return c
+    except Exception:
+        pass
+    return None
+
+def _hypr_dispatch(lua_cmd, legacy_cmd=None):
+    try:
+        r = subprocess.run(['hyprctl', 'dispatch', lua_cmd], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and (r.stdout or '').strip() == 'ok':
+            return True
+        if legacy_cmd:
+            r2 = subprocess.run(['hyprctl', 'dispatch', *legacy_cmd], capture_output=True, text=True, timeout=2)
+            return r2.returncode == 0 and (r2.stdout or '').strip() == 'ok'
+    except Exception:
+        pass
+    return False
+
 # The desktop bridge accepts only named layouts from Wave's own WebView.
-def bind_window_modes(win, view, url, GLib):
+def bind_window_modes(win, view, url, GLib, Gdk):
     normal = None
     maximized = False
+    was_floating = True
+    hypr_sized_mini = False
     mode = 'full'
+    seq = 0
+    hypr_lock = threading.Lock()
     manager = view.get_user_content_manager()
 
+    def set_limits(min_w, min_h, max_h=None):
+        win.set_size_request(min_w, min_h)
+        geom = Gdk.Geometry()
+        geom.min_width = min_w
+        geom.min_height = min_h
+        mask = Gdk.WindowHints.MIN_SIZE
+        if max_h is not None:
+            geom.max_width = 4096
+            geom.max_height = max_h
+            mask |= Gdk.WindowHints.MAX_SIZE
+        win.set_geometry_hints(None, geom, mask)
+        win.queue_resize()
+        disp = Gdk.Display.get_default()
+        if disp:
+            disp.flush()
+
+    def hypr_set_pin(want):
+        if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+            return
+        def work():
+            with hypr_lock:
+                c = _hypr_client()
+                if not c or not c.get('floating'):
+                    return
+                addr = c['address']
+                if bool(c.get('pinned')) == bool(want):
+                    return
+                action = 'on' if want else 'off'
+                _hypr_dispatch(
+                    f'hl.dsp.window.pin({{action = "{action}", window = "address:{addr}"}})',
+                    ['pin', f'address:{addr}'],
+                )
+        threading.Thread(target=work, daemon=True).start()
+
+    def hypr_apply(my_seq, target_mode, target_size, restore_tiled=False, unpin=False):
+        if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+            return
+        def work():
+            nonlocal hypr_sized_mini
+            with hypr_lock:
+                if my_seq != seq:
+                    return
+                c = _hypr_client()
+                if not c:
+                    return
+                addr = c['address']
+                if unpin and c.get('pinned'):
+                    _hypr_dispatch(
+                        f'hl.dsp.window.pin({{action = "off", window = "address:{addr}"}})',
+                        ['pin', f'address:{addr}'],
+                    )
+                if target_mode == 'full':
+                    hypr_sized_mini = False
+                    if restore_tiled and c.get('floating'):
+                        _hypr_dispatch(
+                            f'hl.dsp.window.float({{action = "off", window = "address:{addr}"}})',
+                            ['settiled', f'address:{addr}'],
+                        )
+                    elif target_size and c.get('floating'):
+                        w, h = int(target_size[0]), int(target_size[1])
+                        _hypr_dispatch(
+                            f'hl.dsp.window.resize({{x = {w}, y = {h}, window = "address:{addr}"}})',
+                            ['resizewindowpixel', f'exact {w} {h},address:{addr}'],
+                        )
+                    return
+                if not c.get('floating'):
+                    _hypr_dispatch(
+                        f'hl.dsp.window.float({{action = "on", window = "address:{addr}"}})',
+                        ['setfloating', f'address:{addr}'],
+                    )
+                cur_w = (c.get('size') or [426, 164])[0]
+                w = max(392, int(cur_w)) if hypr_sized_mini else int(target_size[0])
+                h = int(target_size[1])
+                if _hypr_dispatch(
+                    f'hl.dsp.window.resize({{x = {w}, y = {h}, window = "address:{addr}"}})',
+                    ['resizewindowpixel', f'exact {w} {h},address:{addr}'],
+                ):
+                    hypr_sized_mini = True
+        threading.Thread(target=work, daemon=True).start()
+
     def on_mode(_manager, message):
-        nonlocal normal, maximized, mode
-        if view.get_uri() != url:
+        nonlocal normal, maximized, was_floating, mode, seq
+        if not (view.get_uri() or '').startswith(url):
             return
         requested = message.get_js_value().to_string()
         if requested in ('pin', 'unpin'):
-            win.set_keep_above(requested == 'pin' and mode != 'full')
+            want = requested == 'pin' and mode != 'full'
+            win.set_keep_above(want)
+            hypr_set_pin(want)
             return
         if requested not in ('full', 'mini', 'drawer') or requested == mode:
             return
         if mode == 'full':
-            normal = win.get_size()
+            c = _hypr_client()
+            if c and c.get('size'):
+                normal = (int(c['size'][0]), int(c['size'][1]))
+                was_floating = bool(c.get('floating', True))
+            else:
+                normal = win.get_size()
+                was_floating = True
             maximized = win.is_maximized()
         mode = requested
+        seq += 1
+        my_seq = seq
         if mode == 'full':
             win.set_keep_above(False)
-            win.set_size_request(520, 360)
+            set_limits(520, 360, max_h=None)
             if maximized:
                 win.maximize()
-            else:
+            elif normal:
                 win.resize(*normal)
+            def restore():
+                if my_seq == seq:
+                    hypr_apply(my_seq, 'full', None if maximized else normal, restore_tiled=not was_floating, unpin=True)
+                return False
+            GLib.timeout_add(50, restore)
             return
 
         height = 164 if mode == 'mini' else 506
-        win.set_size_request(392, 164 if mode == 'mini' else 340)
+        set_limits(392, 164 if mode == 'mini' else 340, max_h=164 if mode == 'mini' else None)
         def resize():
-            if requested == mode:
+            if my_seq == seq:
                 win.resize(426, height)
+                hypr_apply(my_seq, mode, (426, height))
             return False
         if win.is_maximized():
             win.unmaximize()
             # Let the compositor restore the unmaximized geometry first.
             GLib.timeout_add(160, resize)
         else:
-            resize()
+            win.resize(426, height)
+            GLib.timeout_add(50, resize)
 
     manager.connect('script-message-received::waveWindow', on_mode)
     manager.register_script_message_handler('waveWindow')
 
 # ---------------------------------------------------------------- main
+def _try_raise_existing():
+    port_file = os.path.join(RUN, 'port')
+    if not os.path.isfile(port_file):
+        return False
+    try:
+        port = int(open(port_file, encoding='utf-8').read().strip())
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/api/raise', data=b'{}',
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+def _handle_window_login_cookies(ck, source='wave sign-in window'):
+    accts = ytm.list_accounts(ck)
+    if len(accts) > 1:
+        _pending_login['data'] = {'cookies': ck, 'source': source, 'accounts': accts}
+    elif len(accts) == 1:
+        finish_login(ck, source, accts[0]['authuser'], accts[0].get('page_id'), accts[0])
+    else:
+        finish_login(ck, source)
+
 def main():
-    global player
+    global player, DESKTOP_MODE, QUIT_APP, PICK_FOLDER, LOGIN_WINDOW, RAISE_WINDOW, WINDOW_MODE
+    headless = '--browser' in sys.argv or bool(os.environ.get('WAVE_HEADLESS'))
+    if not headless and '--new-instance' not in sys.argv and _try_raise_existing():
+        return
     player = Player()
     srv = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('WAVE_PORT', 0))), H)
     srv.daemon_threads = True
     port = srv.server_address[1]
+    port_file = os.path.join(RUN, 'port')
+    if not headless:
+        try:
+            with open(port_file, 'w', encoding='utf-8') as f:
+                f.write(str(port))
+        except OSError:
+            pass
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=prune_images, daemon=True).start()
     threading.Thread(target=_cookie_loop, daemon=True).start()
+    threading.Thread(target=_update_loop, daemon=True).start()
     try: setup_discord()
     except Exception as e: print('discord presence off:', e, file=sys.stderr)
     url = f'http://127.0.0.1:{port}/'
 
-    if '--browser' in sys.argv or os.environ.get('WAVE_HEADLESS'):
+    if headless:
         print(url, flush=True)
         try: threading.Event().wait()
         except KeyboardInterrupt: pass
         player.quit(); return
 
+    if IS_WIN:
+        DESKTOP_MODE = True
+        import win_shell
+        def _set_hooks(quit_app=None, pick_folder=None, login_window=None, raise_window=None, window_mode=None):
+            global QUIT_APP, PICK_FOLDER, LOGIN_WINDOW, RAISE_WINDOW, WINDOW_MODE
+            QUIT_APP, PICK_FOLDER, LOGIN_WINDOW, RAISE_WINDOW, WINDOW_MODE = quit_app, pick_folder, login_window, raise_window, window_mode
+        try:
+            win_shell.run(
+                url, here=HERE, conf=CONF, settings=settings, player=player,
+                signin_url=SIGNIN_URL, on_login_cookies=_handle_window_login_cookies,
+                set_hooks=_set_hooks, open_url=open_external_url, debug='--dev' in sys.argv,
+            )
+        finally:
+            try: os.unlink(port_file)
+            except OSError: pass
+        return
+
+    DESKTOP_MODE = True
     import gi
     gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')
     from gi.repository import Gtk, WebKit2, GLib, Gdk
@@ -2768,7 +3411,7 @@ def main():
     s.set_enable_page_cache(False); s.set_enable_write_console_messages_to_stdout('--dev' in sys.argv)
     s.set_enable_smooth_scrolling(True)
     s.set_enable_back_forward_navigation_gestures(False)
-    bind_window_modes(win, view, url, GLib)
+    bind_window_modes(win, view, url, GLib, Gdk)
     win.set_size_request(520, 360)
     if glass:
         view.set_background_color(Gdk.RGBA(0, 0, 0, 0))
@@ -2793,13 +3436,7 @@ def main():
     # ---- closing the window parks it in the dock (winbar minimize) instead of quitting; music keeps playing
     state = {'quitting': False}
     winbar_sock = os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/tmp'), 'winbar-dock.sock')
-    def my_client():
-        try:
-            for c in json.loads(subprocess.run(['hyprctl', 'clients', '-j'], capture_output=True, text=True, timeout=3).stdout):
-                if c.get('pid') == os.getpid(): return c
-        except Exception:
-            pass
-        return None
+    my_client = _hypr_client
     def to_dock():
         c = my_client()
         if c and os.path.exists(winbar_sock):
@@ -2837,8 +3474,8 @@ def main():
             subprocess.run(['hyprctl', 'dispatch', f'hl.dsp.focus({{window = "address:{addr}"}})'], capture_output=True)
         threading.Thread(target=work, daemon=True).start()
         win.present()
-    global QUIT_APP, PICK_FOLDER
     QUIT_APP = lambda: GLib.idle_add(lambda: (really_quit(), False)[1])
+    RAISE_WINDOW = lambda: GLib.idle_add(lambda: (raise_win(), False)[1])
     def pick_folder(initial):
         res, ev = {'path': None}, threading.Event()
         def _ask():
@@ -2949,6 +3586,9 @@ def main():
     win.show_all()
     try: Gtk.main()
     except KeyboardInterrupt: quit_all()
+    finally:
+        try: os.unlink(port_file)
+        except OSError: pass
 
 if __name__ == '__main__':
     main()

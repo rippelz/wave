@@ -1774,6 +1774,8 @@ const acts = {
   openlyrics: () => go('lyrics'),
   gosource: () => { const n = ST.source?.nav; if (n) go(n[0], n[1]); },
   usercss: () => api('usercss', {}),
+  checkupd: () => { const el = $('#updstatus'); if (el) el.textContent = 'Checking for updates…'; api('update', {op: 'check'}); },
+  restartapp: () => { toast('Restarting wave…'); api('update', {op: 'restart'}); },
   pickdl: async () => {
     const r = await api('download', {op: 'pick_dir'});
     if (r.error) return toast(r.error);
@@ -2294,7 +2296,11 @@ function renderMixerBody() {
 }
 // Compact mode reuses the live library, track lists, queue and mixer. Only
 // the transient drawer changes, never the saved full-player pane preference.
-const windowMode = mode => window.webkit?.messageHandlers?.waveWindow?.postMessage(mode);
+let DESKTOP = false, PLATFORM = '', CONF_DIR = '~/.config/wave';
+const windowMode = mode => {
+  if (window.webkit?.messageHandlers?.waveWindow) return window.webkit.messageHandlers.waveWindow.postMessage(mode);
+  if (DESKTOP) return api('window', {mode}).catch(() => {});
+};
 function markDrawer() {
   const active = drawer === 'main' && view.name !== 'search' ? 'library' : drawer;
   for (const b of $$('#minitabs [data-drawer]')) b.classList.toggle('on', b.dataset.drawer === active);
@@ -3282,8 +3288,16 @@ function onState(st) {
   delete st.dl_ev;
   const lyrEv = st.lyr_ev;
   delete st.lyr_ev;
+  const updEv = st.upd_ev;
+  delete st.upd_ev;
   Object.assign(ST, st);
   if (lyrEv) handleLyricsEvent(lyrEv);
+  if (updEv) {
+    renderUpdateStatus(updEv);
+    if (updEv.app_updated) toast('wave updated — restart from Settings → Updates to apply');
+    else if (updEv.ytdlp_updated) toast(`Updated yt-dlp to ${updEv.ytdlp_ver}`);
+    else if (updEv.error) toast('Update check: ' + updEv.error);
+  }
   if (ST.track?.id) {
     const mk = dlMetaKey(ST.track);
     if (st.dl) { setDL(ST.track.id, st.dl, ST.track); if (st.dl.state === 'done') saveDLCache(); }
@@ -3568,11 +3582,15 @@ async function loginDialog() {
     clearInterval(poll);
     api('auth', {action: 'cancel'}).catch(() => {});
     const openSub = defBrowser?.name ? `Opens in ${defBrowser.name}` : 'Opens in your default browser';
+    const preferBuiltIn = PLATFORM === 'win32' && DESKTOP;
+    const authPath = CONF_DIR + (PLATFORM === 'win32' ? '\\auth.json' : '/auth.json');
     b.innerHTML = `<h3>Log in to YouTube Music<button class="cb" data-x>${ico('x')}</button></h3>
       <div class="loginopts">${srcs.map((s, i) => `<button class="loginopt ${i ? '' : 'primary'}" data-src="${esc(s.id)}">${ico('artist')}<span>Continue with ${esc(s.name)}<small>Use a YouTube account signed in to the ${esc(s.profile)} profile</small></span></button>`).join('')}
-      <button class="loginopt ${srcs.length ? '' : 'primary'}" data-browser>${ico('link')}<span>Sign in with Google<small>${esc(openSub)}</small></span></button></div>
+      ${preferBuiltIn
+        ? `<button class="loginopt ${srcs.length ? '' : 'primary'}" data-win>${ico('link')}<span>Sign in with Google<small>Opens wave's built-in sign-in window</small></span></button>`
+        : `<button class="loginopt ${srcs.length ? '' : 'primary'}" data-browser>${ico('link')}<span>Sign in with Google<small>${esc(openSub)}</small></span></button>`}</div>
       <div class="loginerr" id="loginerr"></div>
-      <div class="loginmsg">wave keeps only the YouTube sign-in cookies, stored in ~/.config/wave/auth.json (private to you), and sends them only to YouTube. Your playlists, subscriptions and personal recommendations then show up here.<button class="linkbtn" data-win>Use built-in window instead</button></div>`;
+      <div class="loginmsg">wave keeps only the YouTube sign-in cookies, stored in ${esc(authPath)} (private to you), and sends them only to YouTube. Your playlists, subscriptions and personal recommendations then show up here.${preferBuiltIn ? `<button class="linkbtn" data-browser>Use ${esc(defBrowser?.name || 'browser')} instead</button>` : '<button class="linkbtn" data-win>Use built-in window instead</button>'}</div>`;
     $('[data-x]', b).onclick = close;
     const err = t => { const el = $('#loginerr'); if (el) el.textContent = t || ''; };
     $$('[data-src]', b).forEach(x => x.onclick = async () => {
@@ -3707,6 +3725,10 @@ function settingsPage() {
       ${tog('discord', 'Show what you\'re listening to on Discord', 'Rich presence with the song, artist, cover and progress. Hidden while paused.')}
       <div class="line"><div class="l"><b>Discord application ID</b>Discord shows this app's name and icon. Create your own app at discord.com/developers named "wave" and paste its ID to show that instead. <span id="dcstatus"></span></div><input class="txt" data-txt="discord_id" value="${esc(S.discord_id || '')}"></div>
     </section>
+    <section><h3>Updates</h3>
+      ${tog('auto_update', 'Auto-update wave & yt-dlp', 'Silently keep wave, yt-dlp, and ytmusicapi up to date in the background')}
+      <div class="line"><div class="l"><b>Version &amp; backend</b><span id="updstatus">Checking…</span></div><div style="display:flex;gap:8px"><button class="pill ol" data-act="checkupd">Check now</button><button class="pill wh" id="updrestart" data-act="restartapp" style="display:none">Restart to apply</button></div></div>
+    </section>
     <section><h3>Advanced</h3>
       ${tog('gpu', 'Hardware acceleration', 'Uses more memory. Takes effect after a restart.')}
       <div class="line"><div class="l"><b>Custom CSS</b>user.css loads after the built-in styles. Override any variable or class, then Reload.</div><button class="pill ol" data-act="usercss">Edit user.css</button></div>
@@ -3715,11 +3737,26 @@ function settingsPage() {
       <kbd>Ctrl M</kbd><span>Compact player / full player</span><kbd>Space</kbd><span>Play / pause</span><kbd>Ctrl ← / →</kbd><span>Previous / next</span><kbd>← / →</kbd><span>Seek 5 seconds</span>
       <kbd>Ctrl ↑ / ↓</kbd><span>Volume</span><kbd>Ctrl K</kbd><span>Search</span><kbd>Ctrl S / Ctrl R</kbd><span>Shuffle / repeat</span>
       <kbd>Alt Shift R</kbd><span>Now playing view</span><kbd>Alt Shift Q</kbd><span>Queue</span><kbd>Alt Shift L</kbd><span>Collapse library</span>
-      <kbd>Ctrl Q</kbd><span>Quit wave (closing the window keeps it in the dock)</span><kbd>Alt Shift H / S</kbd><span>Home / Liked Songs</span><kbd>Ctrl N</kbd><span>New playlist</span><kbd>L</kbd><span>Like current song</span><kbd>M</kbd><span>Mute</span><kbd>F</kbd><span>Full screen</span><kbd>Alt ← / →</kbd><span>Back / forward</span></div></section>
+      <kbd>Ctrl Q</kbd><span>Quit wave (closing the window keeps it in the ${PLATFORM === 'win32' ? 'system tray' : 'dock'})</span><kbd>Alt Shift H / S</kbd><span>Home / Liked Songs</span><kbd>Ctrl N</kbd><span>New playlist</span><kbd>L</kbd><span>Like current song</span><kbd>M</kbd><span>Mute</span><kbd>F</kbd><span>Full screen</span><kbd>Alt ← / →</kbd><span>Back / forward</span></div></section>
   </div>`;
+}
+function renderUpdateStatus(u) {
+  const el = $('#updstatus'), btn = $('#updrestart');
+  if (!el || !u) return;
+  const parts = [];
+  if (u.app_commit) parts.push('wave ' + u.app_commit);
+  if (u.ytdlp_ver) parts.push('yt-dlp ' + u.ytdlp_ver);
+  if (u.checking) parts.push('Checking…');
+  else if (u.app_updated) parts.push('Update ready — restart to apply');
+  else if (u.error) parts.push('Error: ' + u.error);
+  else if (u.dirty) parts.push('Local edits (auto-pull paused)');
+  else if (u.last_check) parts.push('Up to date');
+  el.textContent = parts.join(' • ') || 'Ready';
+  if (btn) btn.style.display = u.app_updated ? '' : 'none';
 }
 function bindSettings() {
   api('discord').then(r => { const el = $('#dcstatus'); if (el) el.textContent = 'Status: ' + r.status; });
+  api('update').then(renderUpdateStatus).catch(() => {});
   api('lyrics', {op: 'whisper_status'}).then(r => {
     const el = $('#whispstatus'); if (!el) return;
     el.textContent = r.available ? `Ready${r.loaded_model ? ' (loaded: ' + r.loaded_model + ')' : ''}` : 'Not installed (needs faster-whisper in ~/.local/share/whisper-venv)';
@@ -3742,7 +3779,10 @@ api('init').then(d => {
   DL = d.downloads ? d.downloads : loadDLCache();
   rebuildDLMeta();
   if (d.downloads) saveDLCache();
-  if (!window.webkit?.messageHandlers?.waveWindow) {
+  DESKTOP = !!(d.desktop || window.webkit?.messageHandlers?.waveWindow);
+  PLATFORM = d.platform || '';
+  if (d.confDir) CONF_DIR = d.confDir;
+  if (!DESKTOP) {
     document.body.classList.add('browser');
     $('#minipin').hidden = true;
   }

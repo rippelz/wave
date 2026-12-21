@@ -2,11 +2,57 @@
 
 Shows "Listening to <song>" with artist, cover, a progress bar and a link; clears itself when paused.
 """
-import json, os, socket, struct, threading, time, uuid
+import json, os, socket, struct, sys, threading, time, uuid
 
 OP_HANDSHAKE, OP_FRAME, OP_CLOSE = 0, 1, 2
+IS_WIN = sys.platform == 'win32'
+
+if IS_WIN:
+    import ctypes
+    from ctypes import wintypes
+    _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    _k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    _k32.CreateFileW.restype = wintypes.HANDLE
+    _k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    _k32.ReadFile.restype = wintypes.BOOL
+    _k32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    _k32.WriteFile.restype = wintypes.BOOL
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
+    _INVALID_HANDLE = wintypes.HANDLE(-1).value
+
+    class _WinPipe:
+        def __init__(self, path):
+            h = _k32.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)  # GENERIC_READ|WRITE, OPEN_EXISTING
+            if h == _INVALID_HANDLE:
+                raise OSError(ctypes.get_last_error(), f'Cannot open {path}')
+            self.h = h
+
+        def sendall(self, data):
+            mv = memoryview(data)
+            off = 0
+            written = wintypes.DWORD(0)
+            while off < len(mv):
+                buf = (ctypes.c_char * (len(mv) - off)).from_buffer_copy(mv[off:])
+                if not _k32.WriteFile(self.h, buf, len(buf), ctypes.byref(written), None):
+                    raise OSError(ctypes.get_last_error(), 'pipe write failed')
+                off += written.value
+
+        def recv(self, n):
+            buf = ctypes.create_string_buffer(n)
+            read = wintypes.DWORD(0)
+            if not _k32.ReadFile(self.h, buf, n, ctypes.byref(read), None):
+                raise OSError(ctypes.get_last_error(), 'pipe read failed')
+            return buf.raw[:read.value]
+
+        def close(self):
+            if self.h and self.h != _INVALID_HANDLE:
+                _k32.CloseHandle(self.h)
+                self.h = None
 
 def _paths():
+    if IS_WIN:
+        return [rf'\\.\pipe\discord-ipc-{i}' for i in range(10)]
     bases = [os.environ.get(k) for k in ('XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP')] + ['/tmp']
     out = []
     for b in filter(None, bases):
@@ -66,13 +112,19 @@ class Presence:
 
     def _connect(self):
         for p in _paths():
-            if not os.path.exists(p): continue
-            s = socket.socket(socket.AF_UNIX)
-            s.settimeout(5)
-            try:
-                s.connect(p)
-            except OSError:
-                s.close(); continue
+            if IS_WIN:
+                try:
+                    s = _WinPipe(p)
+                except OSError:
+                    continue
+            else:
+                if not os.path.exists(p): continue
+                s = socket.socket(socket.AF_UNIX)
+                s.settimeout(5)
+                try:
+                    s.connect(p)
+                except OSError:
+                    s.close(); continue
             self.sock = s
             try:
                 self._send(OP_HANDSHAKE, {'v': 1, 'client_id': self.client_id})
